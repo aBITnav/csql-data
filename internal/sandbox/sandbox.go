@@ -266,6 +266,9 @@ func Restore(ctx context.Context, db *sql.DB, engine conn.Engine, storeDir, name
 		byName[td.Name] = td
 	}
 
+	// Introspect live schema BEFORE opening write transaction (avoids nested lock contention on SQLite).
+	curSchema, curSchemaErr := catalog.Introspect(ctx, db, engine, meta.Database)
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return RestoreReport{}, err
@@ -274,6 +277,34 @@ func Restore(ctx context.Context, db *sql.DB, engine conn.Engine, storeDir, name
 
 	if engine == conn.EngineSQLite {
 		_, _ = tx.ExecContext(ctx, "PRAGMA foreign_keys = OFF;")
+	}
+
+	// 0. Revert any DDL additions (new tables or added columns) created after the snapshot
+	if curSchemaErr == nil {
+		baseTableCols := make(map[string]map[string]bool, len(meta.Schema.Tables))
+		for _, bt := range meta.Schema.Tables {
+			cm := make(map[string]bool, len(bt.Columns))
+			for _, c := range bt.Columns {
+				cm[strings.ToLower(c.Name)] = true
+			}
+			baseTableCols[strings.ToLower(bt.Name)] = cm
+		}
+		for _, ct := range curSchema.Tables {
+			if strings.HasPrefix(ct.Name, "_csql_") || strings.HasPrefix(ct.Name, "sqlite_") {
+				continue
+			}
+			baseCols, existed := baseTableCols[strings.ToLower(ct.Name)]
+			if !existed {
+				_, _ = tx.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", quoteSB(engine, ct.Name)))
+				continue
+			}
+			for _, cc := range ct.Columns {
+				if !baseCols[strings.ToLower(cc.Name)] {
+					_, _ = tx.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
+						quoteSB(engine, ct.Name), quoteSB(engine, cc.Name)))
+				}
+			}
+		}
 	}
 
 	// 1. Delete in reverse topological order

@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -57,6 +58,7 @@ type AzureBlobStore struct {
 	Endpoint    string // optional override e.g. http://127.0.0.1:10000/devstoreaccount1
 	SASToken    string
 	BearerToken string
+	BlockSize   int // Put Block chunk size for bounded-RAM streaming (default 8 MiB)
 	Client      *http.Client
 }
 
@@ -73,6 +75,7 @@ func NewAzureBlobStore(account, container, prefix, customEndpoint string) (*Azur
 		Endpoint:    strings.TrimRight(ep, "/"),
 		SASToken:    strings.TrimPrefix(strings.TrimSpace(os.Getenv("AZURE_STORAGE_SAS_TOKEN")), "?"),
 		BearerToken: strings.TrimSpace(os.Getenv("AZURE_STORAGE_BEARER_TOKEN")),
+		BlockSize:   8 * 1024 * 1024, // 8 MiB Put Block streaming
 		Client:      &http.Client{Timeout: 5 * time.Minute},
 	}, nil
 }
@@ -118,19 +121,102 @@ func (a *AzureBlobStore) Location(relPath string) string {
 }
 
 func (a *AzureBlobStore) OpenWriter(ctx context.Context, relPath string) (io.WriteCloser, error) {
-	return &bufferedAzureWriter{ctx: ctx, store: a, relPath: relPath}, nil
+	bs := a.BlockSize
+	if bs <= 0 {
+		bs = 8 * 1024 * 1024
+	}
+	return &blockAzureWriter{ctx: ctx, store: a, relPath: relPath, blockSize: bs}, nil
 }
 
-type bufferedAzureWriter struct {
-	ctx     context.Context
-	store   *AzureBlobStore
-	relPath string
-	buf     bytes.Buffer
+type blockAzureWriter struct {
+	ctx       context.Context
+	store     *AzureBlobStore
+	relPath   string
+	blockSize int
+	buf       bytes.Buffer
+	blockIDs  []string
 }
 
-func (w *bufferedAzureWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
-func (w *bufferedAzureWriter) Close() error {
-	return w.store.WriteBytes(w.ctx, w.relPath, w.buf.Bytes())
+func (w *blockAzureWriter) Write(p []byte) (int, error) {
+	n, _ := w.buf.Write(p)
+	for w.buf.Len() >= w.blockSize {
+		chunk := make([]byte, w.blockSize)
+		_, _ = w.buf.Read(chunk)
+		if err := w.flushBlock(chunk); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func (w *blockAzureWriter) flushBlock(chunk []byte) error {
+	blockID := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("blk-%06d", len(w.blockIDs)+1)))
+	if err := w.store.putBlock(w.ctx, w.relPath, blockID, chunk); err != nil {
+		return err
+	}
+	w.blockIDs = append(w.blockIDs, blockID)
+	return nil
+}
+
+func (w *blockAzureWriter) Close() error {
+	if len(w.blockIDs) == 0 {
+		return w.store.WriteBytes(w.ctx, w.relPath, w.buf.Bytes())
+	}
+	if w.buf.Len() > 0 {
+		if err := w.flushBlock(w.buf.Bytes()); err != nil {
+			return err
+		}
+		w.buf.Reset()
+	}
+	return w.store.putBlockList(w.ctx, w.relPath, w.blockIDs)
+}
+
+func (a *AzureBlobStore) putBlock(ctx context.Context, relPath, blockID string, chunk []byte) error {
+	u := a.appendSAS(fmt.Sprintf("%s/%s?comp=block&blockid=%s", a.baseURL(), strings.TrimLeft(a.blobPath(relPath), "/"), url.QueryEscape(blockID)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(chunk))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(chunk))
+	a.withAuth(req)
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("azure PutBlock: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("azure PutBlock HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func (a *AzureBlobStore) putBlockList(ctx context.Context, relPath string, blockIDs []string) error {
+	var body strings.Builder
+	body.WriteString(`<?xml version="1.0" encoding="utf-8"?><BlockList>`)
+	for _, id := range blockIDs {
+		fmt.Fprintf(&body, `<Latest>%s</Latest>`, id)
+	}
+	body.WriteString(`</BlockList>`)
+	payload := []byte(body.String())
+
+	u := a.appendSAS(fmt.Sprintf("%s/%s?comp=blocklist", a.baseURL(), strings.TrimLeft(a.blobPath(relPath), "/")))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(payload))
+	a.withAuth(req)
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("azure PutBlockList: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("azure PutBlockList HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
 }
 
 func (a *AzureBlobStore) WriteBytes(ctx context.Context, relPath string, data []byte) error {

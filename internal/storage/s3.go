@@ -31,6 +31,7 @@ func ParseS3URI(raw string) (string, string, bool) {
 }
 
 // S3Store implements Store over AWS S3, Cloudflare R2, MinIO, or GCS S3-interop using pure-Go AWS SigV4.
+// Large writes exceeding PartSize automatically stream via S3 Multipart Upload (bounded O(PartSize) RAM).
 type S3Store struct {
 	Bucket       string
 	Prefix       string
@@ -39,6 +40,7 @@ type S3Store struct {
 	AccessKey    string
 	SecretKey    string
 	SessionToken string
+	PartSize     int // multipart threshold & chunk size in bytes (default 8 MiB; configurable for tests)
 	Client       *http.Client
 }
 
@@ -63,6 +65,7 @@ func NewS3Store(bucket, prefix, customEndpoint string) (*S3Store, error) {
 		AccessKey:    os.Getenv("AWS_ACCESS_KEY_ID"),
 		SecretKey:    os.Getenv("AWS_SECRET_ACCESS_KEY"),
 		SessionToken: os.Getenv("AWS_SESSION_TOKEN"),
+		PartSize:     8 * 1024 * 1024, // 8 MiB bounded streaming parts
 		Client:       &http.Client{Timeout: 5 * time.Minute},
 	}, nil
 }
@@ -97,19 +100,146 @@ func (s *S3Store) Location(relPath string) string {
 }
 
 func (s *S3Store) OpenWriter(ctx context.Context, relPath string) (io.WriteCloser, error) {
-	return &bufferedS3Writer{ctx: ctx, store: s, relPath: relPath}, nil
+	partSize := s.PartSize
+	if partSize <= 0 {
+		partSize = 8 * 1024 * 1024
+	}
+	return &multipartS3Writer{ctx: ctx, store: s, relPath: relPath, partSize: partSize}, nil
 }
 
-type bufferedS3Writer struct {
-	ctx     context.Context
-	store   *S3Store
-	relPath string
-	buf     bytes.Buffer
+type s3CompletedPart struct {
+	PartNumber int
+	ETag       string
 }
 
-func (w *bufferedS3Writer) Write(p []byte) (int, error) { return w.buf.Write(p) }
-func (w *bufferedS3Writer) Close() error {
-	return w.store.WriteBytes(w.ctx, w.relPath, w.buf.Bytes())
+type multipartS3Writer struct {
+	ctx      context.Context
+	store    *S3Store
+	relPath  string
+	partSize int
+	buf      bytes.Buffer
+	uploadID string
+	parts    []s3CompletedPart
+}
+
+func (w *multipartS3Writer) Write(p []byte) (int, error) {
+	n, _ := w.buf.Write(p)
+	for w.buf.Len() >= w.partSize {
+		chunk := make([]byte, w.partSize)
+		_, _ = w.buf.Read(chunk)
+		if err := w.flushPart(chunk); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func (w *multipartS3Writer) flushPart(chunk []byte) error {
+	if w.uploadID == "" {
+		id, err := w.store.createMultipartUpload(w.ctx, w.relPath)
+		if err != nil {
+			return err
+		}
+		w.uploadID = id
+	}
+	partNum := len(w.parts) + 1
+	etag, err := w.store.uploadPart(w.ctx, w.relPath, w.uploadID, partNum, chunk)
+	if err != nil {
+		return err
+	}
+	w.parts = append(w.parts, s3CompletedPart{PartNumber: partNum, ETag: etag})
+	return nil
+}
+
+func (w *multipartS3Writer) Close() error {
+	// Small object fast path (fits in single PUT)
+	if w.uploadID == "" {
+		return w.store.WriteBytes(w.ctx, w.relPath, w.buf.Bytes())
+	}
+	if w.buf.Len() > 0 {
+		if err := w.flushPart(w.buf.Bytes()); err != nil {
+			return err
+		}
+		w.buf.Reset()
+	}
+	return w.store.completeMultipartUpload(w.ctx, w.relPath, w.uploadID, w.parts)
+}
+
+func (s *S3Store) createMultipartUpload(ctx context.Context, relPath string) (string, error) {
+	u := s.objectURL(s.key(relPath)) + "?uploads="
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	if err != nil {
+		return "", err
+	}
+	SignAWSV4(req, nil, s.Region, "s3", s.AccessKey, s.SecretKey, s.SessionToken, time.Now().UTC())
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("s3 CreateMultipartUpload: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("s3 CreateMultipartUpload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var out struct {
+		UploadId string `xml:"UploadId"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&out); err != nil || out.UploadId == "" {
+		return "", fmt.Errorf("parsing CreateMultipartUpload XML: %v", err)
+	}
+	return out.UploadId, nil
+}
+
+func (s *S3Store) uploadPart(ctx context.Context, relPath, uploadID string, partNumber int, chunk []byte) (string, error) {
+	u := fmt.Sprintf("%s?partNumber=%d&uploadId=%s", s.objectURL(s.key(relPath)), partNumber, url.QueryEscape(uploadID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(chunk))
+	if err != nil {
+		return "", err
+	}
+	req.ContentLength = int64(len(chunk))
+	SignAWSV4(req, chunk, s.Region, "s3", s.AccessKey, s.SecretKey, s.SessionToken, time.Now().UTC())
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("s3 UploadPart %d: %w", partNumber, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("s3 UploadPart %d HTTP %d: %s", partNumber, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		etag = `"` + sha256Hex(chunk)[:32] + `"`
+	}
+	return etag, nil
+}
+
+func (s *S3Store) completeMultipartUpload(ctx context.Context, relPath, uploadID string, parts []s3CompletedPart) error {
+	var body strings.Builder
+	body.WriteString(`<CompleteMultipartUpload>`)
+	for _, pt := range parts {
+		fmt.Fprintf(&body, `<Part><PartNumber>%d</PartNumber><ETag>%s</ETag></Part>`, pt.PartNumber, pt.ETag)
+	}
+	body.WriteString(`</CompleteMultipartUpload>`)
+	payload := []byte(body.String())
+
+	u := fmt.Sprintf("%s?uploadId=%s", s.objectURL(s.key(relPath)), url.QueryEscape(uploadID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(payload))
+	SignAWSV4(req, payload, s.Region, "s3", s.AccessKey, s.SecretKey, s.SessionToken, time.Now().UTC())
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("s3 CompleteMultipartUpload: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("s3 CompleteMultipartUpload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
 }
 
 func (s *S3Store) WriteBytes(ctx context.Context, relPath string, data []byte) error {

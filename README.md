@@ -1,8 +1,8 @@
-# csql-data — Multi-Cloud Data Engine (GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey & NoSQL) + Agentic Sandbox/MCP/A2A Runtime
+# csql-data — Multi-Cloud Data Engine, Google ADK SDK (Go & Python) & Agentic Migration Platform
 
-**Single-binary zero-CGO Go platform (`v4.0.0`, 37 commands) supporting Google Cloud SQL (embedded mTLS 1.3 + IAM AuthN), AWS RDS/Aurora (SigV4 IAM Auth + `s3://` S3/R2/MinIO), Azure SQL/Flexible Server (Entra ID Auth + `az://`/`azblob://`), live pure-Go Oracle (`oracle://`), Redis/Valkey (`redis://`/`rediss://` — Memorystore, ElastiCache, Azure Cache), NoSQL (`MongoDB`/`DocumentDB`/`DynamoDB` → PostgreSQL `JSONB`), native PostgreSQL `COPY`, Apache Parquet & Iceberg v2 / BigLake, and a DLP-scrubbed MCP (14 tools) + async A2A runtime.**
+**Single-binary zero-CGO Go platform (`v5.0.0`, 43 commands) + importable Go & Python Google ADK SDKs (22 tools) + DLP-scrubbed MCP server (23 tools) + async A2A runtime for Google Cloud SQL (mTLS 1.3 + IAM AuthN), AWS RDS/Aurora (SigV4 IAM + bounded-RAM `s3://` Multipart), Azure SQL (Entra ID + `az://` Put Block), live pure-Go Oracle (`oracle://`), Redis/Valkey (`redis://`/`rediss://`), and NoSQL (`MongoDB`/`DocumentDB`/`DynamoDB` → PostgreSQL `JSONB`).**
 
-> 🎬 **Watch the Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · **Interactive Docs & Use-Case Portal:** [`docs/index.html`](docs/index.html)
+> 🌐 **Live Interactive Docs Portal:** [https://abitnav.github.io/csql-data/](https://abitnav.github.io/csql-data/) · 🎬 **Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · 🐳 **Distroless Docker & GoReleaser Ready** (`Dockerfile`, `.goreleaser.yaml`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -35,7 +35,18 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 
 ---
 
-## Complete Command Reference (37 Commands)
+## Complete Command Reference (43 Commands)
+
+### v5.0.0 — Declarative DAG Pipelines, AI Auto-Repair, Multi-Cloud Streaming Copy, Executive Dossier, Drift Watch & Web Console
+| Command / Capability | Purpose |
+| :--- | :--- |
+| **`csql-data pipeline`** | `validate \| plan \| run` — Declarative YAML/JSON migration DAG orchestrator with Kahn topological resolution, durable `--resume` checkpoints, and automatic `sandbox.Restore` rollback on failure. |
+| **`csql-data ai-fix`** | Sandbox-verified SQL migration auto-repair loop using Gemini (`--provider gemini`, 429 backoff) or zero-cost offline deterministic heuristics (`--provider heuristic`), accepting rewrites ONLY when proven reversible and lock-safe by `eval-migration`. |
+| **`csql-data cp`** | Direct streaming multi-cloud copier (`s3://` ↔ `gs://` ↔ `az://` ↔ local) using bounded-RAM S3 Multipart & Azure Put Block with SHA-256 verification and in-transit `--mask-pii`, `--sanitize`, and `--to-parquet`. |
+| **`csql-data report`** | Unified Executive Migration Readiness & Compliance Dossier combining `preflight` + `assess` + `pii-scan` + `scan-app` + `cloud-doctor` + `impact-sim` into one weighted 0–100 score + standalone HTML & JSON artifacts. |
+| **`csql-data drift-watch`** | Continuous dual-write drift monitor polling `verify --deep`, serving Prometheus `/metrics` & `/status`, firing JSON webhook alerts on divergence, and self-healing drift with `--auto-repair`. |
+| **`csql-data ui`** | Zero-dependency embedded (`//go:embed`) Material/Glass Web Control Console (`localhost:8080`) with WAL/cost simulation, live FK schema explorer, PII heatmap, Cloud Doctor, and 1-click Sandbox Snapshot/Diff/Rollback. |
+| **Go & Python ADK + MCP Parity** | **22 typed tools** in both Go (`pkg/adk`, official `google.golang.org/adk`) and Python (`sdk/python/csql_data_adk`) + **23 tools** in `csql-data mcp`, plus multi-stage distroless `Dockerfile` & `.goreleaser.yaml`. |
 
 ### v4.0.0 — Multi-Cloud Storage (`gs://`, `s3://`, `az://`), Passwordless Cloud Auth, Live Oracle, Redis/Valkey & NoSQL
 | Command / Capability | Purpose |
@@ -49,7 +60,7 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 | Command | Purpose |
 | :--- | :--- |
 | **`csql-data sandbox`** | `snapshot \| diff \| restore \| list` — Pre-action DB checkpoints (atomic SQLite file swap + transactional cross-engine replay) and compact token-efficient schema/row deltas for AI coding agents. |
-| **`csql-data mcp`** | Policy-governed, **Confused-Deputy-protected** MCP JSON-RPC 2.0 stdio server (**14 tools**) with `--policy` (`allowedSources`, `deniedTables`, `enforcedTenantId`), **inline DLP PII/JSONB response scrubbing**, progressive token-budgeted `get_schema_context`, and Cloud Logging `--audit-log`. |
+| **`csql-data mcp`** | Policy-governed, **Confused-Deputy-protected** MCP JSON-RPC 2.0 stdio server (**23 tools**) with `--policy` (`allowedSources`, `deniedTables`, `enforcedTenantId`), **inline DLP PII/JSONB response scrubbing**, progressive token-budgeted `get_schema_context`, and Cloud Logging `--audit-log`. |
 | **`csql-data eval-migration`** | 5-stage migration safety harness: baseline hash → PostgreSQL `AccessExclusiveLock` hazard lint → `up.sql` + SQL assertions → `down.sql` → deep byte-for-byte reversibility verification. |
 | **`csql-data fuzz`** | Deterministic schema-aware adversarial boundary-value fuzzer (`NULL`s, empty strings, UTF-8 emojis/CJK/RTL, SQL metacharacters, leap days, `INT32/64` limits) preserving FKs & reporting `CHECK`/`UNIQUE` rejections. |
 | **`csql-data serve-a2a`** | Google **Agent2Agent (A2A)** async HTTP server (`/.well-known/agent.json`, JSON-RPC `/a2a` `tasks/send|get|cancel`, SSE `/a2a/tasks/{id}/events`, Prometheus `/metrics`, `/healthz`). |
@@ -138,7 +149,7 @@ client := csqldata.New(csqldata.Config{
 // Call directly in-process in Go:
 pf, _ := client.Preflight(ctx, csqldata.PreflightArgs{Source: "cloudsql://..."})
 
-// Or attach all 18 strongly-typed tools directly to a Google ADK LlmAgent:
+// Or attach all 22 strongly-typed tools directly to a Google ADK LlmAgent:
 ts, _ := csqladk.NewToolset(csqladk.Config{Client: client, RequireConfirmationForWrites: true})
 dbaAgent, _ := csqladk.NewDBAAgent(csqladk.AgentConfig{Model: geminiModel, Toolset: ts})
 ```

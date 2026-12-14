@@ -238,6 +238,101 @@ class CsqlDataClient:
             {"grants_sql": grants_sql, "source_engine": source_engine, "iam_domain": iam_domain},
         )
 
+    def dr_drill(
+        self, archive: str, rto_sla_sec: float = 300.0, rpo_sla_min: float = 1440.0
+    ) -> Dict[str, Any]:
+        """Run an automated DR restore drill with SHA-256 tamper verification & RTO/RPO compliance certificate."""
+        return self.call_tool(
+            "dr_drill",
+            {"archive": archive, "rto_sla_sec": rto_sla_sec, "rpo_sla_min": rpo_sla_min},
+        )
+
+    def redis_audit(
+        self, source: str, pattern: str = "*", big_key_bytes: int = 10240
+    ) -> Dict[str, Any]:
+        """Audit Redis/Valkey (Memorystore, ElastiCache, Azure Cache) for Big Keys, missing TTLs & cached PII."""
+        return self.call_tool(
+            "redis_audit",
+            {"source": source, "pattern": pattern, "big_key_bytes": big_key_bytes},
+        )
+
+    def nosql_convert(
+        self, payload: str, table: str, format: str = "auto", mode: str = "jsonb"
+    ) -> Dict[str, Any]:
+        """Infer schema & emit PostgreSQL JSONB (+ GIN) or normalized DDL from MongoDB or DynamoDB JSON."""
+        return self.call_tool(
+            "nosql_convert",
+            {"payload": payload, "table": table, "format": format, "mode": mode},
+        )
+
+    def fuzz_schema(self, source: str, rows: int = 20) -> Dict[str, Any]:
+        """Inject deterministic adversarial boundary rows into a sandbox DB (requires allow_writes=True)."""
+        return self.call_tool("fuzz_schema", {"source": source, "rows": rows})
+
+    def subset_masked(
+        self, source: str, out: str, percent: float = 10.0, mask_pii: bool = True
+    ) -> Dict[str, Any]:
+        """Extract an FK-consistent percentage slice with flat + JSONB PII masking to disk/gs/s3/az."""
+        return self.call_tool(
+            "subset_masked",
+            {"source": source, "out": out, "percent": percent, "mask_pii": mask_pii},
+        )
+
+    def generate_dossier(
+        self,
+        title: str = "Cloud SQL Migration Readiness & Compliance Dossier",
+        source: str = "",
+        app_dir: str = "",
+        infra_dir: str = "",
+        out_dir: str = "",
+    ) -> Dict[str, Any]:
+        """Generate a unified Executive Migration Readiness & Compliance Dossier (HTML + JSON)."""
+        return self.call_tool(
+            "generate_dossier",
+            {"title": title, "source": source, "app_dir": app_dir, "infra_dir": infra_dir, "out_dir": out_dir},
+        )
+
+    def cloud_cp(
+        self,
+        source_uri: str,
+        target_uri: str,
+        mask_pii: bool = False,
+        sanitize: bool = False,
+        to_parquet: bool = False,
+    ) -> Dict[str, Any]:
+        """Stream objects across s3://, gs://, az:// & local disk with SHA-256 and optional transforms."""
+        return self.call_tool(
+            "cloud_cp",
+            {"from": source_uri, "to": target_uri, "mask_pii": mask_pii, "sanitize": sanitize, "to_parquet": to_parquet},
+        )
+
+    def ai_fix_migration(
+        self,
+        source: str,
+        up_sql: str,
+        down_sql: str = "",
+        provider: str = "heuristic",
+        max_attempts: int = 3,
+    ) -> Dict[str, Any]:
+        """Auto-repair failing or lock-hazardous SQL migrations and verify inside eval-migration sandbox."""
+        return self.call_tool(
+            "ai_fix_migration",
+            {"source": source, "up_sql": up_sql, "down_sql": down_sql, "provider": provider, "max_attempts": max_attempts},
+        )
+
+    def pipeline_run(
+        self,
+        spec_yaml: str,
+        dry_run: bool = False,
+        resume: bool = False,
+        checkpoint_file: str = "",
+    ) -> Dict[str, Any]:
+        """Execute a declarative YAML/JSON migration pipeline DAG with resume & automatic rollback."""
+        return self.call_tool(
+            "pipeline_run",
+            {"spec_yaml": spec_yaml, "dry_run": dry_run, "resume": resume, "checkpoint_file": checkpoint_file},
+        )
+
     def close(self) -> None:
         with self._lock:
             if self._proc is not None:

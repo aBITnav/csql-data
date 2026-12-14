@@ -74,10 +74,19 @@ class CsqlDataToolset(_ADKBaseToolset):
             _ADKFunctionTool(self.client.cloud_doctor),
             _ADKFunctionTool(self.client.scan_app_sql),
             _ADKFunctionTool(self.client.migrate_roles),
+            _ADKFunctionTool(self.client.dr_drill),
+            _ADKFunctionTool(self.client.redis_audit),
+            _ADKFunctionTool(self.client.nosql_convert),
+            _ADKFunctionTool(self.client.generate_dossier),
         ]
         self._write_tools = [
             _ADKFunctionTool(self.client.sandbox_restore),
             _ADKFunctionTool(self.client.eval_migration),
+            _ADKFunctionTool(self.client.fuzz_schema),
+            _ADKFunctionTool(self.client.subset_masked),
+            _ADKFunctionTool(self.client.cloud_cp),
+            _ADKFunctionTool(self.client.ai_fix_migration),
+            _ADKFunctionTool(self.client.pipeline_run),
         ]
 
     async def get_tools(self, readonly_context: Optional[Any] = None) -> List[Any]:

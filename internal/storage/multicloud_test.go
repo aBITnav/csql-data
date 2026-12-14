@@ -167,3 +167,77 @@ func TestAzureBlobStorePutGetAndListBlobs(t *testing.T) {
 		t.Fatalf("expected x-ms-blob-type=BlockBlob and Bearer auth headers")
 	}
 }
+
+func TestS3MultipartAndAzurePutBlockStreamingBoundedRAM(t *testing.T) {
+	// 1. S3 Multipart Upload with tiny 32-byte PartSize -> verifies CreateMultipartUpload + 3 UploadPart + CompleteMultipartUpload
+	var mu sync.Mutex
+	s3Parts := map[string][]byte{}
+	var s3Completed bool
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		q := r.URL.Query()
+		if r.Method == http.MethodPost && q.Has("uploads") {
+			_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>up-123</UploadId></InitiateMultipartUploadResult>`))
+			return
+		}
+		if r.Method == http.MethodPut && q.Get("uploadId") == "up-123" {
+			b, _ := io.ReadAll(r.Body)
+			s3Parts[q.Get("partNumber")] = b
+			w.Header().Set("ETag", `"etag-`+q.Get("partNumber")+`"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method == http.MethodPost && q.Get("uploadId") == "up-123" {
+			s3Completed = true
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer s3Srv.Close()
+
+	s3st, _ := NewS3Store("big-bkt", "p", s3Srv.URL)
+	s3st.PartSize = 32
+	wc, _ := s3st.OpenWriter(context.Background(), "huge.bin")
+	_, _ = wc.Write([]byte(strings.Repeat("A", 32) + strings.Repeat("B", 32) + "TAIL"))
+	if err := wc.Close(); err != nil {
+		t.Fatalf("S3 multipart Close failed: %v", err)
+	}
+	if !s3Completed || len(s3Parts) != 3 || string(s3Parts["3"]) != "TAIL" {
+		t.Fatalf("expected 3 S3 multipart chunks completed, got completed=%v parts=%d", s3Completed, len(s3Parts))
+	}
+
+	// 2. Azure Put Block + Put Block List with tiny 32-byte BlockSize
+	azBlocks := map[string][]byte{}
+	var azCommitted bool
+	azSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		q := r.URL.Query()
+		if q.Get("comp") == "block" {
+			b, _ := io.ReadAll(r.Body)
+			azBlocks[q.Get("blockid")] = b
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if q.Get("comp") == "blocklist" {
+			azCommitted = true
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer azSrv.Close()
+
+	azst, _ := NewAzureBlobStore("acct", "cont", "p", azSrv.URL)
+	azst.BlockSize = 32
+	awc, _ := azst.OpenWriter(context.Background(), "huge.bin")
+	_, _ = awc.Write([]byte(strings.Repeat("X", 32) + strings.Repeat("Y", 32) + "END"))
+	if err := awc.Close(); err != nil {
+		t.Fatalf("Azure block Close failed: %v", err)
+	}
+	if !azCommitted || len(azBlocks) != 3 {
+		t.Fatalf("expected 3 Azure PutBlock chunks + PutBlockList commit, got committed=%v blocks=%d", azCommitted, len(azBlocks))
+	}
+}
