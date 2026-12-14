@@ -13,7 +13,7 @@ var (
 	reCreateTable  = regexp.MustCompile(`(?is)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)\s*\(`)
 	reCreateIndex  = regexp.MustCompile(`(?is)\bCREATE\s+(UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX\s+([^\s]+)\s+ON\s+([^\s(]+)\s*\(([^)]+)\)(?:\s+INCLUDE\s*\(([^)]+)\))?(?:\s+WHERE\s+(.+))?`)
 	reCreateView   = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?VIEW\s+([^\s]+)\s+AS\s+(.+)`)
-	reCreateProc   = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?(PROCEDURE|PROC|FUNCTION)\s+([^\s(]+)\s*(?:\(([^)]*)\)|([^A-Z]*?))?\s*(?:RETURNS\s+([^\s]+)\s*)?(?:AS\s+)?(BEGIN\b.+)$`)
+	reCreateProc   = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?(PROCEDURE|PROC|FUNCTION)\s+([^\s(]+)\s*(?:\(([^)]*)\)|([^A-Z]*?))?\s*(?:(?:RETURNS|RETURN)\s+([^\s]+)\s*)?(?:(?:AS|IS)\s+)?(BEGIN\b.+)$`)
 	reIdentity     = regexp.MustCompile(`(?i)\bIDENTITY\s*(?:\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\))?`)
 	reGeneratedCol = regexp.MustCompile(`(?is)\bGENERATED\s+ALWAYS\s+AS\s*\((.+)\)\s*(STORED|VIRTUAL)?`)
 	reDefault      = regexp.MustCompile(`(?i)\bDEFAULT\s+(\((?:[^()]+|\([^()]*\))*\)|'[^']*'|b'[01]+'|[^\s,]+)`)
@@ -246,9 +246,15 @@ func parseColumnDef(def string, _ conn.Engine) (Column, bool) {
 		} else if parts := strings.Split(args, ","); len(parts) == 2 {
 			col.Precision, _ = strconv.Atoi(strings.TrimSpace(parts[0]))
 			col.Scale, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
-		} else if n, err := strconv.Atoi(strings.TrimSpace(args)); err == nil {
-			col.Length = n
-			col.Precision = n
+		} else {
+			// Handle Oracle `VARCHAR2(255 CHAR)` or `VARCHAR2(100 BYTE)`
+			argFields := strings.Fields(strings.TrimSpace(args))
+			if len(argFields) > 0 {
+				if n, err := strconv.Atoi(argFields[0]); err == nil {
+					col.Length = n
+					col.Precision = n
+				}
+			}
 		}
 	}
 
@@ -320,6 +326,19 @@ func splitDDLStatements(sqlText string, engine conn.Engine) []string {
 		reGO := regexp.MustCompile(`(?im)^\s*GO\s*$`)
 		if reGO.MatchString(sqlText) {
 			rawBatches := reGO.Split(sqlText, -1)
+			var out []string
+			for _, b := range rawBatches {
+				if s := strings.TrimSpace(b); s != "" {
+					out = append(out, s)
+				}
+			}
+			return out
+		}
+	}
+	if engine == conn.EngineOracle {
+		reSlash := regexp.MustCompile(`(?m)^\s*/\s*$`)
+		if reSlash.MatchString(sqlText) {
+			rawBatches := reSlash.Split(sqlText, -1)
 			var out []string
 			for _, b := range rawBatches {
 				if s := strings.TrimSpace(b); s != "" {

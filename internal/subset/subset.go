@@ -14,7 +14,9 @@ import (
 
 	"github.com/aBITnav/csql-data/internal/catalog"
 	"github.com/aBITnav/csql-data/internal/conn"
+	"github.com/aBITnav/csql-data/internal/pii"
 	"github.com/aBITnav/csql-data/internal/portable"
+	"github.com/aBITnav/csql-data/internal/preflight"
 	"github.com/aBITnav/csql-data/internal/storage"
 )
 
@@ -26,18 +28,23 @@ type Options struct {
 	Store      storage.Store // destination portable bundle store (local or gs://)
 	Percent    float64       // percentage of root rows to sample (1..100, default 10)
 	MaskPII    bool          // deterministically anonymize PII columns in transit
+	MaskJSONB  bool          // recursively scan & mask PII inside JSON/JSONB columns (enabled automatically with MaskPII)
+	Sanitize   bool          // strip NUL bytes, fix invalid UTF-8, and map MySQL zero dates -> NULL
 	Salt       string        // optional salt for deterministic pseudonym hashing
 }
 
 // Report summarizes the extracted subset and PII anonymization stats.
 type Report struct {
-	Percent         float64        `json:"percent"`
-	MaskPII         bool           `json:"maskPii"`
-	TotalTables     int            `json:"totalTables"`
-	TotalRows       int64          `json:"totalRows"`
-	PIICellsMasked  int64          `json:"piiCellsMasked"`
-	TableRowCounts  map[string]int64 `json:"tableRowCounts"`
-	ManifestPath    string         `json:"manifestPath"`
+	Percent          float64                 `json:"percent"`
+	MaskPII          bool                    `json:"maskPii"`
+	MaskJSONB        bool                    `json:"maskJsonb"`
+	TotalTables      int                     `json:"totalTables"`
+	TotalRows        int64                   `json:"totalRows"`
+	PIICellsMasked   int64                   `json:"piiCellsMasked"`
+	JSONBFieldsMasked int64                  `json:"jsonbFieldsMasked,omitempty"`
+	SanitizeStats    preflight.SanitizeStats `json:"sanitizeStats,omitempty"`
+	TableRowCounts   map[string]int64        `json:"tableRowCounts"`
+	ManifestPath     string                  `json:"manifestPath"`
 }
 
 // Run extracts a referentially-intact (zero dangling foreign keys) percentage slice of a source
@@ -66,24 +73,30 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		TotalTables:   len(sorted),
 		Schema:        ds,
 	}
+	if opts.MaskPII {
+		opts.MaskJSONB = true
+	}
 	rep := Report{
 		Percent:        opts.Percent,
 		MaskPII:        opts.MaskPII,
+		MaskJSONB:      opts.MaskJSONB,
 		TotalTables:    len(sorted),
 		TableRowCounts: make(map[string]int64, len(sorted)),
 	}
 
 	// Track kept PK values per parent table (lowercase table -> set of stringified PKs)
 	keptPKs := make(map[string]map[string]bool, len(sorted))
+	sanOpts := preflight.DefaultSanitizeOptions()
 
 	for _, tbl := range sorted {
 		manifest.LoadOrder = append(manifest.LoadOrder, tbl.Name)
-		rows, piiMasked, pkSet, err := extractFilteredRows(ctx, opts.SourceDB, opts.Engine, tbl, keptPKs, opts.Percent, opts.MaskPII, opts.Salt)
+		rows, piiMasked, jsonbMasked, pkSet, err := extractFilteredRows(ctx, opts.SourceDB, opts.Engine, tbl, keptPKs, opts.Percent, opts.MaskPII, opts.MaskJSONB, opts.Sanitize, sanOpts, &rep.SanitizeStats, opts.Salt)
 		if err != nil {
 			return rep, fmt.Errorf("subsetting table %s: %w", tbl.Name, err)
 		}
 		keptPKs[strings.ToLower(tbl.Name)] = pkSet
 		rep.PIICellsMasked += piiMasked
+		rep.JSONBFieldsMasked += jsonbMasked
 
 		relPath := fmt.Sprintf("shards/%s/part-00000.jsonl.gz", tbl.Name)
 		wc, err := opts.Store.OpenWriter(ctx, relPath)
@@ -139,7 +152,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	return rep, nil
 }
 
-func extractFilteredRows(ctx context.Context, db *sql.DB, engine conn.Engine, tbl catalog.Table, keptParentPKs map[string]map[string]bool, percent float64, maskPII bool, salt string) ([]map[string]any, int64, map[string]bool, error) {
+func extractFilteredRows(ctx context.Context, db *sql.DB, engine conn.Engine, tbl catalog.Table, keptParentPKs map[string]map[string]bool, percent float64, maskPII, maskJSONB, sanitize bool, sanOpts preflight.SanitizeOptions, sanStats *preflight.SanitizeStats, salt string) ([]map[string]any, int64, int64, map[string]bool, error) {
 	colNames := make([]string, len(tbl.Columns))
 	colIdx := make(map[string]int, len(tbl.Columns))
 	for i, c := range tbl.Columns {
@@ -153,7 +166,7 @@ func extractFilteredRows(ctx context.Context, db *sql.DB, engine conn.Engine, tb
 
 	rows, err := db.QueryContext(ctx, fmt.Sprintf("SELECT %s FROM %s", strings.Join(colNames, ", "), tblRef))
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, 0, nil, err
 	}
 	defer rows.Close()
 
@@ -180,12 +193,13 @@ func extractFilteredRows(ctx context.Context, db *sql.DB, engine conn.Engine, tb
 
 	var kept []map[string]any
 	var piiCount int64
+	var jsonbCount int64
 	pkSet := make(map[string]bool)
 	var rowSeq int64
 
 	for rows.Next() {
 		if err := rows.Scan(scanArgs...); err != nil {
-			return nil, piiCount, nil, err
+			return nil, piiCount, jsonbCount, nil, err
 		}
 		rowSeq++
 
@@ -232,6 +246,22 @@ func extractFilteredRows(ctx context.Context, db *sql.DB, engine conn.Engine, tb
 			if b, ok := v.([]byte); ok {
 				v = string(b)
 			}
+			if sanitize && v != nil {
+				if clean, sErr := preflight.SanitizeValue(ctx, tbl.Name, col.Name, v, sanOpts, sanStats); sErr == nil {
+					v = clean
+				}
+			}
+			if maskJSONB && v != nil {
+				if s, ok := v.(string); ok {
+					if maskedJSON, n, changed := pii.MaskJSONString(s, salt); changed {
+						v = maskedJSON
+						jsonbCount += n
+						piiCount += n
+						obj[col.Name] = v
+						continue
+					}
+				}
+			}
 			if maskPII && v != nil {
 				if anon, changed := AnonymizeCell(col.Name, v, salt); changed {
 					v = anon
@@ -243,7 +273,7 @@ func extractFilteredRows(ctx context.Context, db *sql.DB, engine conn.Engine, tb
 		kept = append(kept, obj)
 	}
 
-	return kept, piiCount, pkSet, rows.Err()
+	return kept, piiCount, jsonbCount, pkSet, rows.Err()
 }
 
 // AnonymizeCell replaces PII column values with deterministic, format-preserving synthetic values

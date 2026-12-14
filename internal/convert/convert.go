@@ -487,6 +487,8 @@ func mapColumnType(engine conn.Engine, pgSchema, pgTable, pgCol string, col cata
 	switch engine {
 	case conn.EngineSQLServer:
 		return mapSQLServerType(pgTable, pgCol, col, opts)
+	case conn.EngineOracle:
+		return mapOracleType(pgTable, pgCol, col, opts)
 	case conn.EngineSQLite:
 		return mapSQLiteType(col)
 	default:
@@ -849,13 +851,13 @@ func translateDefault(engine conn.Engine, pgType, obj, rawDef string) (string, *
 	}
 
 	switch u {
-	case "CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP()", "NOW()", "GETDATE()", "SYSDATETIME()":
+	case "CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP()", "NOW()", "GETDATE()", "SYSDATETIME()", "SYSDATE", "SYSTIMESTAMP":
 		return "CURRENT_TIMESTAMP", nil
 	case "GETUTCDATE()", "SYSUTCDATETIME()":
 		return "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')", nil
-	case "NEWID()", "NEWSEQUENTIALID()", "UUID()":
+	case "NEWID()", "NEWSEQUENTIALID()", "UUID()", "SYS_GUID()":
 		return "gen_random_uuid()", nil
-	case "SUSER_SNAME()", "SYSTEM_USER":
+	case "SUSER_SNAME()", "SYSTEM_USER", "USER":
 		return "CURRENT_USER", nil
 	}
 
@@ -918,6 +920,8 @@ func translateSQLQuery(engine conn.Engine, sqlText string, preserveCase bool) st
 			}
 			return QuotePGIdent(NormalizeIdent(inner, preserveCase))
 		})
+	} else if engine == conn.EngineOracle {
+		out = translateOracleSQL(out)
 	} else {
 		out = reMySQLIfNull.ReplaceAllString(out, "COALESCE(")
 		out = reMySQLGroupCat.ReplaceAllString(out, "STRING_AGG(($1)::text, ',')")
