@@ -220,6 +220,8 @@ func Introspect(ctx context.Context, db *sql.DB, engine conn.Engine, database st
 		return introspectMySQL(ctx, db, database)
 	case conn.EngineSQLServer:
 		return introspectSQLServer(ctx, db, database)
+	case conn.EngineOracle:
+		return introspectOracle(ctx, db, database)
 	case conn.EngineSQLite:
 		return introspectSQLite(ctx, db, database)
 	default:

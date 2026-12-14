@@ -16,6 +16,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
+	_ "github.com/sijms/go-ora/v2"
 	_ "modernc.org/sqlite"
 )
 
@@ -118,6 +119,44 @@ func ParseTarget(raw string, engineHint string) (Target, error) {
 		if u.User != nil {
 			t.User = u.User.Username()
 			t.Password, _ = u.User.Password()
+		}
+		return t, nil
+
+	case "rds":
+		eng := EnginePostgres
+		if hint := u.Query().Get("engine"); hint != "" {
+			if parsed, err := ParseEngine(hint); err == nil {
+				eng = parsed
+			}
+		} else if engineHint != "" {
+			if parsed, err := ParseEngine(engineHint); err == nil {
+				eng = parsed
+			}
+		}
+		t := Target{Raw: s, Engine: eng, Database: strings.TrimPrefix(u.Path, "/"), IAMAuth: true}
+		if u.User != nil {
+			t.User = u.User.Username()
+		}
+		return t, nil
+
+	case "azuresql":
+		eng := EngineSQLServer
+		if hint := u.Query().Get("engine"); hint != "" {
+			if parsed, err := ParseEngine(hint); err == nil {
+				eng = parsed
+			}
+		} else if engineHint != "" {
+			if parsed, err := ParseEngine(engineHint); err == nil {
+				eng = parsed
+			}
+		}
+		dbName := u.Query().Get("database")
+		if dbName == "" {
+			dbName = strings.TrimPrefix(u.Path, "/")
+		}
+		t := Target{Raw: s, Engine: eng, Database: dbName, IAMAuth: true}
+		if u.User != nil {
+			t.User = u.User.Username()
 		}
 		return t, nil
 
@@ -336,14 +375,20 @@ func Open(ctx context.Context, rawURI, engineHint string, maxConns int) (*Handle
 			db, err = sql.Open("sqlserver", u.String())
 		}
 	} else {
+		resolvedRaw, authErr := resolveMultiCloudAuth(ctx, t)
+		if authErr != nil {
+			return nil, fmt.Errorf("resolving cloud auth for %s: %w", t.Engine, authErr)
+		}
 		switch t.Engine {
 		case EnginePostgres:
-			db, err = sql.Open("pgx", t.Raw)
+			db, err = sql.Open("pgx", resolvedRaw)
 		case EngineMySQL:
-			dsn := normalizeMySQLDSN(t.Raw)
+			dsn := normalizeMySQLDSN(resolvedRaw)
 			db, err = sql.Open("mysql", dsn)
 		case EngineSQLServer:
-			db, err = sql.Open("sqlserver", t.Raw)
+			db, err = sql.Open("sqlserver", resolvedRaw)
+		case EngineOracle:
+			db, err = sql.Open("oracle", resolvedRaw)
 		case EngineSQLite:
 			db, err = sql.Open("sqlite", t.Raw)
 			if err == nil {

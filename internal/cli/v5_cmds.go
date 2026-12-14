@@ -497,8 +497,9 @@ func newLakehouseCmd(app *App) *cobra.Command {
 func newGCPDoctorCmd(app *App) *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
-		Use:   "gcp-doctor",
-		Short: "Audit Terraform (.tf/.tfstate) & Cloud Run YAML for plaintext Cloud SQL secrets, CMEK IAM traps, unpinned secrets & VPC issues",
+		Use:     "gcp-doctor",
+		Aliases: []string{"cloud-doctor"},
+		Short:   "Audit Terraform (.tf/.tfstate) & Cloud Run YAML across GCP Cloud SQL, AWS RDS/Aurora & Azure SQL for secrets, CMEK, IAM & VPC traps",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			rep, err := gcpops.RunDoctor(dir)
 			if err != nil {

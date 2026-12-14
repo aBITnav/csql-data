@@ -87,6 +87,7 @@ func RunDoctor(rootDir string) (DoctorReport, error) {
 			allTF.WriteString("\n" + txt)
 			tfFiles = append(tfFiles, rel)
 			auditSingleTF(rel, txt, &rep.Findings)
+			auditMultiCloudTF(rel, txt, &rep.Findings)
 		} else if ext == ".yaml" || ext == ".yml" {
 			rep.FilesAudited++
 			raw, rErr := os.ReadFile(path)

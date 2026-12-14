@@ -38,10 +38,16 @@ func ParseGCSURI(raw string) (string, string, bool) {
 	return bucket, prefix, bucket != ""
 }
 
-// Open returns either a GCSStore (for `gs://bucket/prefix`) or a LocalStore (for filesystem directories).
-func Open(ctx context.Context, baseURI string, gcsEndpoint string) (Store, error) {
+// Open returns a GCSStore (`gs://`), S3Store (`s3://`), AzureBlobStore (`az://` / `azblob://`), or LocalStore.
+func Open(ctx context.Context, baseURI string, customEndpoint string) (Store, error) {
 	if bucket, prefix, isGCS := ParseGCSURI(baseURI); isGCS {
-		return NewGCSStore(ctx, bucket, prefix, gcsEndpoint)
+		return NewGCSStore(ctx, bucket, prefix, customEndpoint)
+	}
+	if bucket, prefix, isS3 := ParseS3URI(baseURI); isS3 {
+		return NewS3Store(bucket, prefix, customEndpoint)
+	}
+	if acct, container, prefix, isAz := ParseAzureURI(baseURI); isAz {
+		return NewAzureBlobStore(acct, container, prefix, customEndpoint)
 	}
 	return NewLocalStore(baseURI)
 }
