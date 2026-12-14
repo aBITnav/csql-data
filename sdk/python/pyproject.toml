@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "csql-data-adk"
+version = "4.1.0"
+description = "Importable Python SDK & Google ADK (Agent Development Kit) Toolset for csql-data — multi-cloud Cloud SQL/AWS/Azure/Oracle/Redis/NoSQL data engineering with Confused-Deputy firewall & inline DLP."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+adk = ["google-adk>=1.0.0"]
+dev = ["pytest>=8.0.0"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["csql_data_adk*"]
