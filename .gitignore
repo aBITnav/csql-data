@@ -5,3 +5,5 @@ dist/
 coverage.html
 .DS_Store
 .csql-data-ckpt.json
+*.ckpt.json
+.csql-data-*.json
