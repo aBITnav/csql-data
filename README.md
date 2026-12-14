@@ -1,6 +1,6 @@
-# csql-data — Enterprise Multi-TB Cloud SQL Data Engine, Agentic Sandbox/MCP/A2A Runtime, PR Branching, BigLake Iceberg & MySQL/SQL Server/Oracle → PostgreSQL Migration Platform
+# csql-data — Multi-Cloud Data Engine (GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey & NoSQL) + Agentic Sandbox/MCP/A2A Runtime
 
-**Single-binary Go platform (`v3.0.0`, 35 commands) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), native PostgreSQL `COPY FROM STDIN`, Google Cloud Storage resumable streaming (`gs://`), Apache Parquet & Apache Iceberg v2 / BigLake output, a Confused-Deputy-protected & DLP-scrubbed MCP server (14 tools) + async A2A task server, and drivers/parsers for PostgreSQL, MySQL, SQL Server, Oracle, and pure-Go SQLite — scaling seamlessly from 10 MB local AI agent sandboxes to Multi-TB Cloud SQL production migrations.**
+**Single-binary zero-CGO Go platform (`v4.0.0`, 37 commands) supporting Google Cloud SQL (embedded mTLS 1.3 + IAM AuthN), AWS RDS/Aurora (SigV4 IAM Auth + `s3://` S3/R2/MinIO), Azure SQL/Flexible Server (Entra ID Auth + `az://`/`azblob://`), live pure-Go Oracle (`oracle://`), Redis/Valkey (`redis://`/`rediss://` — Memorystore, ElastiCache, Azure Cache), NoSQL (`MongoDB`/`DocumentDB`/`DynamoDB` → PostgreSQL `JSONB`), native PostgreSQL `COPY`, Apache Parquet & Iceberg v2 / BigLake, and a DLP-scrubbed MCP (14 tools) + async A2A runtime.**
 
 > 🎬 **Watch the Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · **Interactive Docs & Use-Case Portal:** [`docs/index.html`](docs/index.html)
 
@@ -35,7 +35,15 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 
 ---
 
-## Complete Command Reference (35 Commands)
+## Complete Command Reference (37 Commands)
+
+### v4.0.0 — Multi-Cloud Storage (`gs://`, `s3://`, `az://`), Passwordless Cloud Auth, Live Oracle, Redis/Valkey & NoSQL
+| Command / Capability | Purpose |
+| :--- | :--- |
+| **`csql-data redis`** | `load \| audit \| migrate \| archive \| restore \| cache-warm` — Pure-Go RESP2/3 Redis/Valkey suite for **GCP Memorystore, AWS ElastiCache & Azure Cache**: Zipfian load gen, big-key/no-TTL/cached-PII audit, live cross-cloud migration preserving types & TTLs, gzipped SHA-256 archives on `gs://`/`s3://`/`az://`, and direct SQL → Redis cache warming. |
+| **`csql-data nosql`** | Auto-detects & unwraps **MongoDB / AWS DocumentDB Extended JSON** (`$oid`, `$date`, `$numberDecimal`), **AWS DynamoDB S3/CLI JSON** (`S`, `N`, `M`, `L`, `BOOL`), and Firestore NDJSON → generates PostgreSQL **`JSONB` + `GIN (doc jsonb_path_ops)`** or **`--mode normalized`** DDL and streams PII-masked imports. |
+| **Multi-Cloud Storage (`gs://`, `s3://`, `az://`)** | Every command (`pack`, `unpack`, `export`, `import`, `subset`, `lakehouse`, `preview`, `dr-drill`, `redis archive`) natively reads/writes **GCS (`gs://`)**, **AWS S3 / R2 / MinIO (`s3://`, SigV4)**, and **Azure Blob (`az://` / `azblob://`)**. |
+| **Multi-Cloud Auth + Live Oracle** | Native **GCP Cloud SQL IAM** (`cloudsql://...?iam=true`), **AWS RDS/Aurora SigV4 IAM Auth** (`rds://...` / `?aws_iam=true`), **Azure Entra ID IMDS/SP Auth** (`azuresql://...` / `?azure_ad=true`), **live pure-Go Oracle (`oracle://`)**, and multi-cloud **`cloud-doctor`** Terraform auditing. |
 
 ### Bundle 4 (v3.0.0) — Agentic Safety, Sandbox Rollback, DLP MCP Firewall, Eval & Async A2A
 | Command | Purpose |

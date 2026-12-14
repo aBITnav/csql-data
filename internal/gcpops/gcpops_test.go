@@ -114,3 +114,37 @@ func TestGCPScaffoldPassesGCPDoctorWithPerfect100Score(t *testing.T) {
 		t.Fatalf("expected generated scaffold to score 100/100 with 0 findings, got score=%d findings=%+v", rep.PostureScore, rep.Findings)
 	}
 }
+
+func TestCloudDoctorAuditsAWSRDSAndAzureSQLTerraform(t *testing.T) {
+	dir := t.TempDir()
+	awsAzTF := `
+resource "aws_db_instance" "legacy" {
+  engine              = "postgres"
+  publicly_accessible = true
+  storage_encrypted   = false
+}
+resource "azurerm_mssql_server" "erp" {
+  name = "erp-sql"
+}
+resource "azurerm_mssql_firewall_rule" "open" {
+  start_ip_address = "0.0.0.0"
+  end_ip_address   = "255.255.255.255"
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "multicloud.tf"), []byte(awsAzTF), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := RunDoctor(dir)
+	if err != nil {
+		t.Fatalf("RunDoctor failed: %v", err)
+	}
+	got := map[string]bool{}
+	for _, f := range rep.Findings {
+		got[f.RuleID] = true
+	}
+	for _, want := range []string{"AWS_RDS_PUBLICLY_ACCESSIBLE", "AWS_RDS_STORAGE_UNENCRYPTED", "AWS_RDS_IAM_AUTH_DISABLED", "AZURE_SQL_PUBLIC_FIREWALL", "AZURE_ENTRA_ID_AUTH_MISSING"} {
+		if !got[want] {
+			t.Errorf("expected multi-cloud finding %s, got %+v", want, rep.Findings)
+		}
+	}
+}

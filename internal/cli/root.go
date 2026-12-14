@@ -75,8 +75,10 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "csql-data",
 		Short: "Enterprise Cloud SQL Data Engine: Load-Test Seeder, PII Subsetter, AI Vector & MySQL/MSSQL/Oracle -> PostgreSQL Migrator",
-		Long: `csql-data is a single-binary Go data engineering & agentic GCP toolkit for Google Cloud SQL & self-managed databases (35 commands):
+		Long: `csql-data is a single-binary multi-cloud Go data engineering & agentic DB toolkit for GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey & NoSQL (37 commands):
 
+  • csql-data redis         Redis/Valkey suite (Memorystore, ElastiCache, Azure Cache): load, big-key/PII audit, migrate, archive & SQL cache-warm
+  • csql-data nosql         Convert & import MongoDB / AWS DocumentDB / AWS DynamoDB / Firestore JSON -> PG JSONB (+ GIN) or normalized tables
   • csql-data sandbox       Pre-action DB snapshots, token-efficient diffs & one-call rollbacks for AI agents
   • csql-data eval-migration Evaluate up.sql + down.sql for PG lock hazards, SQL assertions & byte-for-byte reversibility
   • csql-data fuzz          Deterministic adversarial boundary-value schema fuzzer (NULLs, UTF-8/CJK/RTL, leap days, INT edges)
@@ -129,6 +131,8 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	pf.BoolVar(&app.AgentMode, "agent", false, "Emit compact single-line JSON envelopes optimized for AI coding agents")
 
 	root.AddCommand(
+		newRedisCmd(app),
+		newNoSQLCmd(app),
 		newSandboxCmd(app),
 		newEvalMigrationCmd(app),
 		newFuzzCmd(app),
