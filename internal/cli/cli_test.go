@@ -99,4 +99,37 @@ GO
 	if err != nil || !strings.Contains(out, "LOAD DATABASE") {
 		t.Fatalf("csql-data tools --emit-pgloader failed: out=%q err=%v", out, err)
 	}
+
+	// 6. v1.0.0 CLI E2E: subset (--mask-pii), export (--format parquet), verify --deep, replay, sync, AlloyDB/Spanner dialects
+	subsetDir := filepath.Join(tmp, "cli_subset")
+	out, _, err = run("subset", "--source", srcDB, "--percent", "40", "--mask-pii", "--out", subsetDir, "--agent")
+	if err != nil || !strings.Contains(out, `"maskPii":true`) {
+		t.Fatalf("csql-data subset failed: out=%q err=%v", out, err)
+	}
+	pqDir := filepath.Join(tmp, "cli_parquet")
+	out, _, err = run("export", "--source", srcDB, "--out-dir", pqDir, "--format", "parquet", "--checkpoint", filepath.Join(tmp, "pq.ckpt"), "--agent")
+	if err != nil || !strings.Contains(out, `"totalRows":150`) {
+		t.Fatalf("csql-data export --format parquet failed: out=%q err=%v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(pqDir, "accounts.parquet")); err != nil {
+		t.Fatalf("expected accounts.parquet generated: %v", err)
+	}
+	out, _, err = run("verify", "--source", srcDB, "--target", tgtDB, "--deep", "--agent")
+	if err != nil || !strings.Contains(out, `"allMatched":true`) {
+		t.Fatalf("csql-data verify --deep failed: out=%q err=%v", out, err)
+	}
+	qlog := filepath.Join(tmp, "queries.sql")
+	_ = os.WriteFile(qlog, []byte("SELECT COUNT(*) FROM accounts;\nSELECT * FROM ledger_entries LIMIT 5;\n"), 0o644)
+	out, _, err = run("replay", "--log-file", qlog, "--source-engine", "mysql", "--target", tgtDB, "--agent")
+	if err != nil || !strings.Contains(out, `"compatibilityPercent":100`) {
+		t.Fatalf("csql-data replay failed: out=%q err=%v", out, err)
+	}
+	out, _, err = run("sync", "--source", srcDB, "--target", tgtDB, "--watermark-col", "id", "--state-file", filepath.Join(tmp, "cdc.json"), "--agent")
+	if err != nil || !strings.Contains(out, `"eventsApplied":150`) {
+		t.Fatalf("csql-data sync failed: out=%q err=%v", out, err)
+	}
+	out, _, err = run("convert", "--source-engine", "sqlserver", "--from-file", mssqlFile, "--target-dialect", "spanner-pg", "--agent")
+	if err != nil || !strings.Contains(out, "bit_reversed_positive") {
+		t.Fatalf("csql-data convert --target-dialect spanner-pg failed: out=%q err=%v", out, err)
+	}
 }

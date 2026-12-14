@@ -1,8 +1,8 @@
-# csql-data — 1TB Cloud SQL Data Engine, GCS Portable Bundles, Dummy Load-Test Generator & MySQL/SQL Server → PostgreSQL Converter
+# csql-data — Enterprise Multi-TB Cloud SQL Data Engine, GCS/Parquet Pipeline & MySQL/SQL Server → PostgreSQL Migration Platform
 
-**Single-binary Go data engineering toolkit (`v0.2.0`) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), Google Cloud Storage resumable streaming (`gs://`), and native `pgx/v5`, `go-sql-driver/mysql`, `go-mssqldb`, and pure-Go `modernc.org/sqlite` drivers.**
+**Single-binary Go platform (`v1.0.0`, 16 commands) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), native PostgreSQL `COPY FROM STDIN`, Google Cloud Storage resumable streaming (`gs://`), Apache Parquet I/O, and drivers for PostgreSQL, MySQL, SQL Server, and pure-Go SQLite — scaling seamlessly from 10 MB local CI fixtures to Multi-TB production migrations.**
 
-> 🎬 **Watch the Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · **Interactive Docs Portal:** [`docs/index.html`](docs/index.html)
+> 🎬 **Watch the Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · **Interactive Docs & Use-Case Portal:** [`docs/index.html`](docs/index.html)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -10,73 +10,86 @@
 
 ---
 
-## Why `csql-data`?
+## Why `csql-data`? (GB to Multi-TB — Zero Hard Size Limits)
 
-Porting **1 TB of MySQL or SQL Server into Cloud SQL PostgreSQL** and load-testing target throughput share ~75% of the same data-plane infrastructure (3-engine drivers, canonical FK-ordered schema graph, lock-free keyset sharding, dual token-bucket throttling, resumable GCS streaming, and SHA-256 verification). `csql-data` unifies all of it into **one zero-dependency static binary**:
+Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 GB staging slice**, or porting a **multi-terabyte MySQL or SQL Server cluster into Cloud SQL PostgreSQL, AlloyDB, or Cloud Spanner PG**, `csql-data` eliminates brittle glue scripts by combining the entire data lifecycle into **one zero-dependency static Go binary**:
 
-1. **Exhaustive Key, Index & Cross-Engine Type Conversion (`convert`, `assess`, `migrate`, `verify`)**
-   - **Automatic FK Type Alignment:** When a parent PK is promoted (e.g., MySQL `INT UNSIGNED` → `BIGINT` or `BIGINT UNSIGNED` → `NUMERIC(20,0)`), referencing child FK columns are automatically aligned so PostgreSQL never rejects the foreign key!
-   - **SQL Server Key & Index Fidelity:** Preserves SQL Server single-`NULL` uniqueness using PG 15+ `UNIQUE NULLS NOT DISTINCT`, translates covering `INCLUDE (...)` & filtered `WHERE (...)` indexes natively, maps `IDENTITY(seed, step)`, `UNIQUEIDENTIFIER`/`NEWID()`, `MONEY` → `NUMERIC(19,4)`, `NVARCHAR(MAX)`, `DATETIMEOFFSET`, `ROWVERSION`, and `[dbo]` → `public`.
-   - **MySQL Edge-Case Fidelity:** Handles `TINYINT(1)` → `BOOLEAN`, `ENUM` → native `CREATE TYPE ... AS ENUM`, `JSON` → `JSONB`, `BINARY(16)` → `UUID` (`--binary16-as-uuid`), prefix indexes `KEY (email(20))` → `((LEFT(email, 20)))`, `FULLTEXT` → `GIN to_tsvector`, `SPATIAL` → `GIST`, `GENERATED ALWAYS AS (...) VIRTUAL/STORED`, `ON UPDATE CURRENT_TIMESTAMP` → PG trigger, and live zero-date (`0000-00-00` → `NULL`) + NUL-byte (`\x00`) sanitization.
-   - **63-Byte PG Identifier Safety & Heap-Table Guard:** Deterministically hashes identifiers >63 bytes (`<prefix>_<sha256_8>`) to prevent silent PostgreSQL truncation collisions and flags PK-less heap tables in the 0–100 readiness assessment.
-
-2. **Engine-Independent Portable Format (`csdp/v1`) + Native GCS (`gs://`) for 1TB+ Porting (`pack`, `unpack`)**
-   - **`csql-data pack`** partitions huge tables via lock-free integer PK ranges (`WHERE id >= start AND id <= end` — zero `OFFSET` scan degradation!) into compressed `.jsonl.gz` shards + `manifest.json` + per-shard SHA-256 hashes, streaming 16 MiB resumable chunks directly to **Google Cloud Storage (`gs://bucket/prefix`)** or local disk.
-   - **`csql-data unpack`** loads portable bundles from GCS or local disk into PostgreSQL (applying 2-phase Pre-Data / Post-Data DDL + sequences + value sanitization) or any other engine, verifying every shard's SHA-256 hash and supporting per-shard crash-safe `--resume`!
-
-3. **Instant Randomized Dummy Data & Target-Size / Target-TPS Load Testing (`dummy`, `seed`, `load`)**
-   - **`csql-data dummy`** ships built-in multi-table presets (`ecommerce`, `fintech`, `saas`, `iot`) plus custom `--columns id:bigint,email:varchar,amount:numeric,payload:json` to create tables & populate realistic skewed data into Postgres, MySQL, SQL Server, SQLite, local files, or **GCS (`gs://`)**.
-   - **`csql-data seed --size 10GB --tps 25000 --rate 50MB/s`** & **`csql-data load --tps 2000 --duration 5m`** provide exact storage sizing, dual token-bucket pacing, and `p50`/`p90`/`p95`/`p99` latency percentiles.
-
-4. **Streaming Export/Import to Local Disk or GCS (`export`, `import`) & Ecosystem Tooling (`tools`)**
-   - `export` and `import` transparently support `gs://bucket/prefix` URIs alongside local files (`csv`, `jsonl`, `sql` + `.gz`).
-   - `csql-data tools` detects installed complementary engines (`pgloader`, `mydumper`, `pg_dump`, `gcloud`, `gsutil`) and emits tuned `--emit-pgloader` scripts for hybrid workflows.
+- **No Full-Table Buffering / No Hard Size Caps:** Arbitrary `int64` size targets (`KB` → `TB`+) stream batch-by-batch through bounded memory, lock-free PK/UUID/composite keyset sharding, and 16 MiB resumable Google Cloud Storage chunks.
+- **Exhaustive Cross-Engine Key, Index, Routine & Dialect Conversion:** Handles the exact MySQL & SQL Server → PostgreSQL edge cases that break production migrations — including **automatic FK type alignment** when unsigned PKs promote, SQL Server **`UNIQUE NULLS NOT DISTINCT`**, covering `INCLUDE` & filtered `WHERE` indexes, MySQL prefix indexes `LEFT(col, N)`, `BINARY(16)` → `UUID`, **PL/pgSQL stored-procedure transpilation** (`05_routines.sql`), 63-byte PG name hashing, and **`--target-dialect postgres|alloydb|spanner-pg`**!
+- **Near-Zero-Downtime Cutover Suite:** Combine `pack`/`unpack` (`gs://` portable `csdp/v1` shards) + **`sync`** (incremental CDC watermark upserts) + **`replay`** (MySQL/T-SQL shadow query replay w/ p99 comparison) + **`verify --deep --repair`** (row-by-row SHA-256 hash diffing & automatic drift repair).
+- **Privacy-Safe Subsetting, Parquet & Traffic-Shaped Load Testing:** Extract referentially-intact 5% prod slices with deterministic PII anonymization (`subset --mask-pii`), stream **Apache Parquet** straight to GCS for BigQuery/DuckDB/Spark (`--format parquet`), and run realistic `steady|ramp|burst|soak|contention` OLTP benchmarks (`dummy`, `seed`, `load`).
 
 ---
 
-## Command Reference (13 Commands)
+## Who Uses `csql-data`? (7 Real-World Use Cases)
 
+| Persona / Team | Real-World Challenge | `csql-data` Workflow |
+| :--- | :--- | :--- |
+| **1. Enterprise SQL Server → PG Exit Teams** | High SQL Server licensing costs; migrations fail on `UNIQUE` NULLs, `IDENTITY`, `MONEY`, `INCLUDE` indexes & T-SQL procs. | `assess` → `convert --target-dialect postgres\|alloydb\|spanner-pg` → `pack` to `gs://` → `unpack` → `replay` → `verify --deep --repair` |
+| **2. Startups Porting Multi-TB MySQL → Cloud SQL PG** | Need `JSONB`, `pgvector`, and partial indexes without melting prod MySQL or crashing on `INT UNSIGNED` FKs & zero-dates. | `pack --shard-rows 250000 --rate 100MB/s` → `unpack --resume` → `sync --continuous` → `verify --deep` |
+| **3. Cloud SQL / SRE / Performance Engineers** | Need to benchmark instance tiers, IOPS, read replicas & lock contention before peak events without real PII. | `dummy --preset ecommerce --size 50GB --tps 30000 --skew 1.2` → `load --profile burst --tps 3000` |
+| **4. Platform & DevEx Teams (Safe Staging)** | Production DBs are too huge (1 TB+) and contain raw PII; empty dev DBs hide slow queries. | `subset --percent 5 --mask-pii --out gs://staging-seeds/` → `unpack` into ephemeral staging branches |
+| **5. Data & Analytics Engineers (BigQuery / DuckDB)** | Need cold, engine-independent archives & Parquet drops in GCS without standing up Spark/Dataflow clusters. | `export --format parquet --out-dir gs://lakehouse/orders/` or `pack --out gs://archive/fy2026/` |
+| **6. AI / Agentic Coding Teams** | Agents need deterministic local DBs & JSON-enveloped tools to write/test migrations safely. | `dummy --preset fintech --rows 5000 --target sqlite://dev.db --agent` + `convert --agent` |
+| **7. QA & CI/CD Pipeline Engineers** | Flaky integration tests on 10-row mocks; need deterministic fixtures and automated p99 regression gates. | `dummy --seed 42 --target sqlite://ci.db` + `replay --log-file ./critical-queries.jsonl --agent` |
+
+---
+
+## Complete Command Reference (16 Commands)
+
+### Schema Conversion, Assessment & Cloud Dialects
 | Command | Purpose |
 | :--- | :--- |
-| **`csql-data convert`** | Convert MySQL, SQL Server, or SQLite schemas (offline file or live DB) into 2-phase PostgreSQL DDL (`01_pre_data.sql`, `02_post_data.sql`, `03_sequences.sql`, `04_views.sql`) + Assessment Report. |
-| **`csql-data assess`** | Generate a 0–100 migration readiness score, caveat list, FK load order, and remediation checklist. |
-| **`csql-data migrate`** | End-to-end 5-stage live MySQL / SQL Server → PostgreSQL migration with throttling, sanitization & verification. |
-| **`csql-data pack`** | Export ANY engine into an engine-independent `csdp/v1` sharded bundle (local disk or `gs://` GCS) using lock-free PK keyset sharding. |
-| **`csql-data unpack`** | Load a `csdp/v1` bundle (local disk or `gs://` GCS) into PostgreSQL or any engine with automatic DDL, SHA-256 verification & `--resume`. |
-| **`csql-data verify`** | Verify exact row-count parity between source MySQL/SQL Server and target PostgreSQL. |
-| **`csql-data dummy`** | Instantly create schemas & randomized realistic dummy data (`ecommerce`, `fintech`, `saas`, `iot` or `--columns`) into any DB, local dir, or `gs://`. |
-| **`csql-data seed`** | Generate FK-ordered synthetic data targeting exact `--size` (e.g. `10GB`) & `--tps` / `--rate` (`--dry-run` supported). |
-| **`csql-data load`** | Sustained OLTP throughput load tester (`--tps`, `--duration`, `--read-ratio`) with `p50`/`p95`/`p99` latencies. |
-| **`csql-data export`** | Parallel streaming export (`csv`, `jsonl`, `sql` + `.gz`) to local disk or `gs://` GCS with checkpoints. |
-| **`csql-data import`** | Parallel streaming import (`csv`, `jsonl` + `.gz`) from local disk or `gs://` GCS with rate limiting. |
-| **`csql-data tools`** | Detect complementary OSS tools (`pgloader`, `mydumper`, `pg_dump`, `gcloud`) & generate tuned `pgloader` configs. |
+| **`csql-data convert`** | Convert MySQL, SQL Server, or SQLite schemas, views & stored procedures (`--convert-routines`) into 2-phase DDL (`01_pre_data.sql`–`05_routines.sql`) for `--target-dialect postgres\|alloydb\|spanner-pg`. |
+| **`csql-data assess`** | Generate an executive 0–100 migration readiness report (`assessment.md` / `assessment.json`) with FK load order, heap-table warnings, and remediation items. |
+
+### Multi-TB Migration, CDC Sync, Verification & Shadow Replay
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data migrate`** | End-to-end 5-stage live MySQL / SQL Server → PostgreSQL migration (pre-DDL, throttled sanitized load, post-DDL, sequences, verify). |
+| **`csql-data pack`** | Export ANY engine into an engine-independent `csdp/v1` sharded bundle (local disk or `gs://` GCS) using lock-free PK / UUID / composite keyset sharding. |
+| **`csql-data unpack`** | Load a `csdp/v1` bundle (local disk or `gs://` GCS) into PostgreSQL (native `COPY` fast path) or any engine with SHA-256 verification & `--resume`. |
+| **`csql-data sync`** | Incremental CDC delta sync (`--watermark-col`, durable cursor `--state-file`, `--continuous`) applying idempotent `ON CONFLICT DO UPDATE` upserts. |
+| **`csql-data verify`** | Verify exact row counts OR `--deep` row-by-row SHA-256 hash diffing with optional `--repair` automatic drift healing. |
+| **`csql-data replay`** | Translate & shadow-replay captured MySQL/T-SQL query logs against target PostgreSQL (`--read-only`) reporting compatibility % & p99 latency vs baseline. |
+
+### Privacy Subsetting, Load Testing, Parquet/GCS Export & Ecosystem Tools
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data subset`** | Extract an FK-consistent percentage slice (`--percent 5`) of production with deterministic PII anonymization (`--mask-pii`) to local disk or `gs://`. |
+| **`csql-data dummy`** | Create multi-table schemas (`ecommerce`, `fintech`, `saas`, `iot` or `--columns`) & load randomized dummy data into any DB, local dir, or `gs://`. |
+| **`csql-data seed`** | Generate FK-ordered synthetic data targeting exact `--size` (e.g. `10GB`, `1TB`) & `--tps` / `--rate` (`--dry-run` supported). |
+| **`csql-data load`** | Sustained OLTP load tester (`--profile steady\|ramp\|burst\|soak\|contention`, `--tps`, `--duration`, `--read-ratio`) with p50/p95/p99 latencies. |
+| **`csql-data export`** | Streaming parallel export (`csv`, `jsonl`, `sql`, **`parquet`** + `.gz`) to local disk or `gs://` GCS with rate limiting & checkpoints. |
+| **`csql-data import`** | Streaming parallel import (`csv`, `jsonl`, **`parquet`** + `.gz`) from local disk or `gs://` GCS. |
+| **`csql-data tools`** | Detect complementary OSS tools (`pgloader`, `mydumper`, `pg_dump`, `gcloud`, `gsutil`) & emit tuned `--emit-pgloader` scripts. |
 | **`csql-data version`** | Print version and build metadata. |
 
 ---
 
-## Quick Start
+## Quick Start Examples
 
 ```bash
 # Install from source (Go 1.25+)
 go install github.com/aBITnav/csql-data/cmd/csql-data@latest
 
-# 1. Verify the entire pipeline locally in 2 seconds using embedded pure-Go SQLite:
-csql-data dummy  --preset ecommerce --rows 2000 --target sqlite://src.db --create-tables
-csql-data pack   --source sqlite://src.db --out ./portable-bundle --shard-rows 500
-csql-data unpack --from ./portable-bundle --target sqlite://dst.db
+# 1. Zero-setup end-to-end verification on embedded pure-Go SQLite:
+csql-data dummy  --preset ecommerce --rows 2000 --target sqlite://prod.db --create-tables
+csql-data subset --source sqlite://prod.db --percent 20 --mask-pii --out ./staging-bundle
+csql-data unpack --from ./staging-bundle --target sqlite://staging.db
+csql-data export --source sqlite://staging.db --out-dir ./pq-out --format parquet
 
-# 2. Port 1TB MySQL -> GCS -> Cloud SQL PostgreSQL with keyset sharding & crash-safe resume:
-csql-data pack --source "mysql://reader:pw@10.0.1.20:3306/prod" \
-  --out gs://my-mig-bucket/prod-bundle --shard-rows 250000 --concurrency 16 --rate 100MB/s
-csql-data unpack --from gs://my-mig-bucket/prod-bundle \
-  --target "cloudsql://postgres:pw@my-proj:us-central1:prod-pg/prod?engine=postgres" --resume
+# 2. Port Multi-TB SQL Server -> AlloyDB / Cloud SQL PostgreSQL via GCS + CDC + Deep Verify:
+csql-data convert --source-engine sqlserver --from-file erp.sql --target-dialect alloydb --out-dir ./pg-ddl
+csql-data pack    --source "sqlserver://reader:pw@10.0.1.20:1433?database=erp" --out gs://mig-bkt/erp --shard-rows 250000 --rate 100MB/s
+csql-data unpack  --from gs://mig-bkt/erp --target "cloudsql://postgres:pw@proj:us-central1:pg/erp?engine=postgres" --resume
+csql-data sync    --source "sqlserver://..." --target "cloudsql://..." --watermark-col updated_at --continuous
+csql-data verify  --source "sqlserver://..." --target "cloudsql://..." --deep --repair
+csql-data replay  --log-file ./captured_tsql.jsonl --source-engine sqlserver --target "cloudsql://..." --read-only
 
-# 3. Convert SQL Server schema preserving UNIQUE NULLS NOT DISTINCT, INCLUDE & filtered indexes:
-csql-data convert --source-engine sqlserver --from-file erp_mssql.sql --out-dir ./pg-ddl
-
-# 4. Load-test Cloud SQL PostgreSQL with 10GB dummy data at 25,000 rows/sec:
-csql-data dummy --preset fintech --size 10GB --tps 25000 --rate 50MB/s \
-  --target "cloudsql://app@my-proj:us-central1:load-pg/app?engine=postgres&iam=true" --create-tables
+# 3. Flash-sale burst load test on 50GB synthetic dataset:
+csql-data dummy --preset fintech --size 50GB --tps 30000 --skew 1.2 --target "cloudsql://app@proj:us-central1:load-pg/app?iam=true"
+csql-data load  --target "cloudsql://app@proj:us-central1:load-pg/app?iam=true" --profile burst --tps 2500 --duration 5m
 ```
 
 ---
