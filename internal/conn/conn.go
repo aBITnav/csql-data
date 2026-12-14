@@ -26,6 +26,7 @@ const (
 	EnginePostgres  Engine = "postgres"
 	EngineMySQL     Engine = "mysql"
 	EngineSQLServer Engine = "sqlserver"
+	EngineOracle    Engine = "oracle"
 	EngineSQLite    Engine = "sqlite"
 )
 
@@ -38,10 +39,12 @@ func ParseEngine(raw string) (Engine, error) {
 		return EngineMySQL, nil
 	case "sqlserver", "mssql", "tsql", "sql-server":
 		return EngineSQLServer, nil
+	case "oracle", "ora", "oracledb", "plsql":
+		return EngineOracle, nil
 	case "sqlite", "sqlite3":
 		return EngineSQLite, nil
 	default:
-		return "", fmt.Errorf("unsupported database engine %q (supported: postgres, mysql, sqlserver, sqlite)", raw)
+		return "", fmt.Errorf("unsupported database engine %q (supported: postgres, mysql, sqlserver, oracle, sqlite)", raw)
 	}
 }
 
@@ -111,6 +114,18 @@ func ParseTarget(raw string, engineHint string) (Target, error) {
 		}
 		if t.Database == "" {
 			t.Database = strings.TrimPrefix(u.Path, "/")
+		}
+		if u.User != nil {
+			t.User = u.User.Username()
+			t.Password, _ = u.User.Password()
+		}
+		return t, nil
+
+	case "oracle", "oracledb":
+		t := Target{
+			Raw:      s,
+			Engine:   EngineOracle,
+			Database: strings.TrimPrefix(u.Path, "/"),
 		}
 		if u.User != nil {
 			t.User = u.User.Username()

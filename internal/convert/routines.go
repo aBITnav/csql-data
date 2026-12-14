@@ -150,6 +150,9 @@ func transpileRoutineBody(engine conn.Engine, rawBody string, preserveCase bool)
 	out = reElseBegin.ReplaceAllString(out, "ELSE")
 
 	out = translateSQLQuery(engine, out, preserveCase)
+	if engine == conn.EngineOracle {
+		out = translateOracleSQL(out)
+	}
 	// Rewrite remaining @var references to v_var
 	out = reTSQLVarRef.ReplaceAllStringFunc(out, func(m string) string {
 		return "v_" + NormalizeIdent(m[1:], preserveCase)
@@ -161,6 +164,10 @@ func transpileRoutineBody(engine conn.Engine, rawBody string, preserveCase bool)
 func mapSimpleRoutineType(raw string) string {
 	dt := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "[]`\""))
 	switch {
+	case strings.HasPrefix(dt, "varchar2"), strings.HasPrefix(dt, "nvarchar2"), dt == "clob", dt == "nclob":
+		return "TEXT"
+	case strings.HasPrefix(dt, "number"):
+		return "NUMERIC"
 	case strings.HasPrefix(dt, "nvarchar"), strings.HasPrefix(dt, "varchar"), dt == "text", dt == "ntext":
 		return "TEXT"
 	case strings.HasPrefix(dt, "bigint"):

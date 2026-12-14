@@ -1,6 +1,6 @@
-# csql-data — Enterprise Multi-TB Cloud SQL Data Engine, GCS/Parquet Pipeline & MySQL/SQL Server → PostgreSQL Migration Platform
+# csql-data — Enterprise Multi-TB Cloud SQL Data Engine, Post-Neosync PII/Upscale Suite, AI Vector Bench & MySQL/SQL Server/Oracle → PostgreSQL Migration Platform
 
-**Single-binary Go platform (`v1.0.0`, 16 commands) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), native PostgreSQL `COPY FROM STDIN`, Google Cloud Storage resumable streaming (`gs://`), Apache Parquet I/O, and drivers for PostgreSQL, MySQL, SQL Server, and pure-Go SQLite — scaling seamlessly from 10 MB local CI fixtures to Multi-TB production migrations.**
+**Single-binary Go platform (`v2.0.0`, 25 commands) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), native PostgreSQL `COPY FROM STDIN`, Google Cloud Storage resumable streaming (`gs://`), Apache Parquet I/O, a guardrailed MCP server for AI agents, and drivers/parsers for PostgreSQL, MySQL, SQL Server, Oracle, and pure-Go SQLite — scaling seamlessly from 10 MB local CI fixtures to Multi-TB production migrations.**
 
 > 🎬 **Watch the Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · **Interactive Docs & Use-Case Portal:** [`docs/index.html`](docs/index.html)
 
@@ -35,12 +35,29 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 
 ---
 
-## Complete Command Reference (16 Commands)
+## Complete Command Reference (25 Commands)
 
-### Schema Conversion, Assessment & Cloud Dialects
+### Bundle 1 (v2.0.0) — Zero-Failure Migration, Roles, Cutover & App Code Scanner
 | Command | Purpose |
 | :--- | :--- |
-| **`csql-data convert`** | Convert MySQL, SQL Server, or SQLite schemas, views & stored procedures (`--convert-routines`) into 2-phase DDL (`01_pre_data.sql`–`05_routines.sql`) for `--target-dialect postgres\|alloydb\|spanner-pg`. |
+| **`csql-data preflight`** | DMS & PostgreSQL pre-flight readiness doctor: detects PK-less heap tables, `\x00` NUL bytes, invalid UTF-8, MySQL `0000-00-00` zero dates, >30 MB BLOBs, and `wal_level`/`binlog_format` blockers + emits runnable `fixit.sql` and `--sanitize` streaming auto-repair. |
+| **`csql-data migrate-roles`** | Translates MySQL `SHOW GRANTS`, SQL Server roles/grants, and Oracle grants into idempotent PostgreSQL RBAC (`CREATE ROLE`, `GRANT`, `ALTER DEFAULT PRIVILEGES`), **Cloud SQL IAM user bindings**, and least-privilege security findings. |
+| **`csql-data cutover`** | 5-stage zero-downtime cutover orchestrator: drains final CDC delta, emits source write-freeze SQL, auto-syncs all PostgreSQL sequences (`setval(max(id))`), runs deep SHA-256 verification, and generates a reverse-sync rollback plan. |
+| **`csql-data scan-app`** | Walks Go/Python/TS/JS/Java/SQL repos to detect 18+ MySQL, T-SQL, and Oracle idioms (`IFNULL`, `ISNULL`, `NVL`, `LIMIT a,b`, `SELECT TOP`, `WITH (NOLOCK)`, `SYSDATE`, `ROWNUM`, `ON DUPLICATE KEY`) and emits unified PostgreSQL rewrite diffs. |
+
+### Bundle 2 (v2.0.0) — Post-Neosync PII/JSONB Masking, Statistical Upscaling, AI Vector & MCP
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data pii-scan`** | Scans flat columns **and nested JSON/JSONB payloads** (Luhn credit cards, SSN, email, phone, IPv4, JWTs, API keys) and generates a GDPR/HIPAA/PCI-DSS/SOC2 `pii-policy.yaml`. |
+| **`csql-data upscale`** | Profiles a live DB into a **zero-PII statistical manifest** (`stats.json`) and synthesizes 10×–1000× FK-consistent rows preserving NULL ratios, numeric distributions, and Zipfian hot-key skew so PostgreSQL's query planner matches production. |
+| **`csql-data vector`** | Clustered synthetic embedding generator & **Recall@K vs. p99 latency benchmark** (`hnsw`, `ivfflat`, AlloyDB `scann`) + zero-downtime `CREATE INDEX CONCURRENTLY` DDL generator. |
+| **`csql-data mcp`** | Guardrailed JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing 8 read-safe / dry-run-first tools (`preflight_audit`, `pii_scan`, `convert_ddl`, `scan_app_sql`, `migrate_roles_plan`, `impact_simulate`, `vector_benchmark`, `verify_deep`) for AI coding agents. |
+
+### Bundle 3 (v2.0.0) — WAL/PITR Protection Simulator, Native CDC & Oracle Source Dialect
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data impact-sim`** | Models PostgreSQL heap/index bloat, WAL MB/s rate (`copy_logged` vs `copy_unlogged` vs `row_by_row`), XID wraparound risk, autovacuum pressure, and **Cloud SQL PITR + Immutable Backup Vault** storage & monthly cost projections + recommended flags. |
+| **`csql-data convert`** | Convert **MySQL, SQL Server, Oracle (`NUMBER`/`VARCHAR2`/`CLOB`/`RAW(16)`/`DATE`/`SYS_GUID()`/PL-SQL), or SQLite** schemas, views & routines into 2-phase DDL (`01_pre_data.sql`–`05_routines.sql`) for `--target-dialect postgres\|alloydb\|spanner-pg`. |
 | **`csql-data assess`** | Generate an executive 0–100 migration readiness report (`assessment.md` / `assessment.json`) with FK load order, heap-table warnings, and remediation items. |
 
 ### Multi-TB Migration, CDC Sync, Verification & Shadow Replay
@@ -49,14 +66,14 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 | **`csql-data migrate`** | End-to-end 5-stage live MySQL / SQL Server → PostgreSQL migration (pre-DDL, throttled sanitized load, post-DDL, sequences, verify). |
 | **`csql-data pack`** | Export ANY engine into an engine-independent `csdp/v1` sharded bundle (local disk or `gs://` GCS) using lock-free PK / UUID / composite keyset sharding. |
 | **`csql-data unpack`** | Load a `csdp/v1` bundle (local disk or `gs://` GCS) into PostgreSQL (native `COPY` fast path) or any engine with SHA-256 verification & `--resume`. |
-| **`csql-data sync`** | Incremental CDC delta sync (`--watermark-col`, durable cursor `--state-file`, `--continuous`) applying idempotent `ON CONFLICT DO UPDATE` upserts. |
+| **`csql-data sync`** | Incremental CDC delta sync (watermark upserts + native `pgoutput` binary logical decoding / hard-DELETE CDC event engine) for low-downtime cutover. |
 | **`csql-data verify`** | Verify exact row counts OR `--deep` row-by-row SHA-256 hash diffing with optional `--repair` automatic drift healing. |
 | **`csql-data replay`** | Translate & shadow-replay captured MySQL/T-SQL query logs against target PostgreSQL (`--read-only`) reporting compatibility % & p99 latency vs baseline. |
 
 ### Privacy Subsetting, Load Testing, Parquet/GCS Export & Ecosystem Tools
 | Command | Purpose |
 | :--- | :--- |
-| **`csql-data subset`** | Extract an FK-consistent percentage slice (`--percent 5`) of production with deterministic PII anonymization (`--mask-pii`) to local disk or `gs://`. |
+| **`csql-data subset`** | Extract an FK-consistent percentage slice (`--percent 5`) of production with deterministic flat **and recursive JSON/JSONB** PII anonymization (`--mask-pii`) + `--sanitize` to local disk or `gs://`. |
 | **`csql-data dummy`** | Create multi-table schemas (`ecommerce`, `fintech`, `saas`, `iot` or `--columns`) & load randomized dummy data into any DB, local dir, or `gs://`. |
 | **`csql-data seed`** | Generate FK-ordered synthetic data targeting exact `--size` (e.g. `10GB`, `1TB`) & `--tps` / `--rate` (`--dry-run` supported). |
 | **`csql-data load`** | Sustained OLTP load tester (`--profile steady\|ramp\|burst\|soak\|contention`, `--tps`, `--duration`, `--read-ratio`) with p50/p95/p99 latencies. |

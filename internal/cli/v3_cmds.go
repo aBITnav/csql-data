@@ -23,6 +23,7 @@ func newSubsetCmd(app *App) *cobra.Command {
 		outURI      string
 		percent     float64
 		maskPII     bool
+		sanitize    bool
 		salt        string
 		gcsEndpoint string
 	)
@@ -54,6 +55,7 @@ func newSubsetCmd(app *App) *cobra.Command {
 				Store:    st,
 				Percent:  percent,
 				MaskPII:  maskPII,
+				Sanitize: sanitize,
 				Salt:     salt,
 			})
 			if err != nil {
@@ -72,7 +74,8 @@ func newSubsetCmd(app *App) *cobra.Command {
 	f.StringVar(&engineRaw, "engine", "", "Optional source engine hint")
 	f.StringVarP(&outURI, "out", "o", "", "Output portable bundle directory or GCS URI (./dir or gs://bucket/prefix)")
 	f.Float64Var(&percent, "percent", 10, "Percentage of root table rows to sample (1..100; child tables preserve FK integrity)")
-	f.BoolVar(&maskPII, "mask-pii", true, "Deterministically anonymize PII columns (email, name, phone, ssn, card, address, secrets)")
+	f.BoolVar(&maskPII, "mask-pii", true, "Deterministically anonymize flat AND nested JSON/JSONB PII fields")
+	f.BoolVar(&sanitize, "sanitize", true, "Strip NUL bytes, repair invalid UTF-8, and map MySQL zero dates to NULL in transit")
 	f.StringVar(&salt, "salt", "", "Optional salt for deterministic pseudonymization")
 	f.StringVar(&gcsEndpoint, "gcs-endpoint", "", "Optional custom GCS endpoint")
 	_ = cmd.MarkFlagRequired("source")
