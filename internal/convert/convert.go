@@ -31,8 +31,26 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 	fmt.Fprintf(&pre, "-- =============================================================================\n")
 	fmt.Fprintf(&pre, "-- Pre-Data PostgreSQL DDL (Converted from %s by csql-data)\n", strings.ToUpper(string(ds.Engine)))
 	fmt.Fprintf(&pre, "-- =============================================================================\n")
+	if opts.CaseInsensitiveText {
+		pre.WriteString("CREATE EXTENSION IF NOT EXISTS citext;\n")
+	}
 	pre.WriteString("SET client_encoding = 'UTF8';\n")
 	pre.WriteString("SET standard_conforming_strings = on;\n\n")
+
+	// Track resolved PG column types across tables so referencing Foreign Keys automatically
+	// align with promoted parent Primary Keys (e.g. INT UNSIGNED -> BIGINT)!
+	resolvedColTypes := make(map[string]string) // "table.col" (lowercase normalized) -> PG type
+
+	// Pre-compute parent PK target types first so even forward-referenced FKs align deterministically.
+	var dummyBuf strings.Builder
+	for _, tbl := range sortedTables {
+		pgTbl := NormalizeIdent(tbl.Name, opts.PreserveSourceCase)
+		for _, col := range tbl.Columns {
+			pgCol := NormalizeIdent(col.Name, opts.PreserveSourceCase)
+			mt, _, _ := mapColumnType(ds.Engine, opts.TargetSchema, pgTbl, pgCol, col, opts, &dummyBuf)
+			resolvedColTypes[strings.ToLower(pgTbl+"."+pgCol)] = mt
+		}
+	}
 
 	fmt.Fprintf(&post, "-- =============================================================================\n")
 	fmt.Fprintf(&post, "-- Post-Data PostgreSQL DDL (PKs, Indexes, FKs & Triggers — apply AFTER bulk load)\n")
@@ -48,7 +66,10 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 
 	resolveSchema := func(srcSchema string) string {
 		clean := NormalizeIdent(srcSchema, opts.PreserveSourceCase)
-		if clean == "" || (ds.Engine == conn.EngineSQLServer && strings.EqualFold(clean, "dbo") && !opts.PreserveDBOSchema) || ds.Engine == conn.EngineMySQL {
+		if clean == "" ||
+			(ds.Engine == conn.EngineSQLServer && strings.EqualFold(clean, "dbo") && !opts.PreserveDBOSchema) ||
+			(ds.Engine == conn.EngineSQLite && strings.EqualFold(clean, "main")) ||
+			ds.Engine == conn.EngineMySQL {
 			return opts.TargetSchema
 		}
 		if !createdSchemas[clean] {
@@ -64,6 +85,32 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 		qualTable := fmt.Sprintf("%s.%s", QuotePGIdent(pgSchema), QuotePGIdent(pgTable))
 		assess.LoadOrder = append(assess.LoadOrder, pgSchema+"."+pgTable)
 
+		// Flag heap tables without a Primary Key (critical for 1TB keyset sharding & logical replication!)
+		if len(tbl.PrimaryKey) == 0 {
+			assess.Findings = append(assess.Findings, Finding{
+				Object:      pgTable,
+				Category:    "KEY",
+				Status:      StatusCaveat,
+				Source:      "Heap table (no PRIMARY KEY)",
+				Target:      "Table without PK",
+				Message:     "Table has no PRIMARY KEY — prevents fast keyset range sharding for 1TB+ loads and blocks PostgreSQL logical replication UPDATE/DELETE",
+				Remediation: fmt.Sprintf("Consider adding a surrogate PK: `ALTER TABLE %s ADD COLUMN _csql_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY;`", qualTable),
+			})
+			assess.WithCaveats++
+		}
+
+		// Map local FK columns -> parent normalized "table.col" so child FK column types align with promoted parent PKs!
+		fkParentCol := make(map[string]string)
+		for _, fk := range tbl.ForeignKeys {
+			refTbl := NormalizeIdent(fk.RefTable, opts.PreserveSourceCase)
+			for idx, sc := range fk.Columns {
+				if idx < len(fk.RefColumns) {
+					rc := NormalizeIdent(fk.RefColumns[idx], opts.PreserveSourceCase)
+					fkParentCol[strings.ToLower(NormalizeIdent(sc, opts.PreserveSourceCase))] = strings.ToLower(refTbl + "." + rc)
+				}
+			}
+		}
+
 		var colLines []string
 		var checkLines []string
 		var tableTriggers []string
@@ -74,6 +121,26 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 			qCol := QuotePGIdent(pgCol)
 
 			mappedType, colChecks, finding := mapColumnType(ds.Engine, pgSchema, pgTable, pgCol, col, opts, &pre)
+
+			// Automatic FK Type Alignment: if parent PK was promoted (e.g. INT UNSIGNED -> BIGINT), promote child FK too!
+			if parentKey, isFK := fkParentCol[strings.ToLower(pgCol)]; isFK {
+				if parentPGType, ok := resolvedColTypes[parentKey]; ok && parentPGType != "" && !strings.EqualFold(mappedType, parentPGType) {
+					if isPromotableIntFamily(mappedType, parentPGType) {
+						oldType := mappedType
+						mappedType = parentPGType
+						assess.Findings = append(assess.Findings, Finding{
+							Object:   pgTable + "." + pgCol,
+							Category: "KEY",
+							Status:   StatusAuto,
+							Source:   oldType,
+							Target:   parentPGType,
+							Message:  fmt.Sprintf("Auto-aligned FK column type from %s to %s to match promoted parent key %s", oldType, parentPGType, parentKey),
+						})
+						assess.AutoConverted++
+					}
+				}
+			}
+
 			if finding != nil {
 				assess.Findings = append(assess.Findings, *finding)
 				switch finding.Status {
@@ -89,7 +156,21 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 			}
 
 			line := fmt.Sprintf("  %s %s", qCol, mappedType)
-			if col.AutoIncrement {
+			if col.GeneratedExpr != "" {
+				pgExpr := translateExpression(ds.Engine, col.GeneratedExpr)
+				line += fmt.Sprintf(" GENERATED ALWAYS AS (%s) STORED", pgExpr)
+				if !col.GeneratedStored {
+					assess.Findings = append(assess.Findings, Finding{
+						Object:   pgTable + "." + pgCol,
+						Category: "COLUMN",
+						Status:   StatusCaveat,
+						Source:   "VIRTUAL generated column",
+						Target:   "GENERATED ALWAYS AS (...) STORED",
+						Message:  "PostgreSQL materializes generated columns as STORED (adds storage overhead compared to VIRTUAL)",
+					})
+					assess.WithCaveats++
+				}
+			} else if col.AutoIncrement {
 				seed := col.IdentitySeed
 				step := col.IdentityStep
 				if seed == 0 {
@@ -162,11 +243,21 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 			fmt.Fprintf(&post, "ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);\n", qualTable, pkName, strings.Join(pkCols, ", "))
 		}
 
-		// Post-Data: Secondary & Unique Indexes
+		// Post-Data: Secondary & Unique Indexes (supports INCLUDE, WHERE, prefix indexes, NULLS NOT DISTINCT, FULLTEXT, SPATIAL)
 		for _, idx := range tbl.Indexes {
 			assess.TotalIndexes++
 			idxName := QuotePGIdent(NormalizeIdent(fmt.Sprintf("%s_%s", pgTable, idx.Name), opts.PreserveSourceCase))
-			idxCols := quoteIdentSlice(idx.Columns, opts.PreserveSourceCase)
+			idxCols := make([]string, len(idx.Columns))
+			hasPrefix := false
+			for ci, c := range idx.Columns {
+				normC := NormalizeIdent(c, opts.PreserveSourceCase)
+				if plen, ok := idx.PrefixLengths[strings.ToLower(c)]; ok && plen > 0 {
+					idxCols[ci] = fmt.Sprintf("(LEFT(%s, %d))", QuotePGIdent(normC), plen)
+					hasPrefix = true
+				} else {
+					idxCols[ci] = QuotePGIdent(normC)
+				}
+			}
 			uniq := ""
 			if idx.Unique {
 				uniq = "UNIQUE "
@@ -175,8 +266,29 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 			if opts.IndexesConcurrently {
 				conc = "CONCURRENTLY "
 			}
+			incClause := ""
+			if len(idx.IncludeColumns) > 0 {
+				incClause = fmt.Sprintf(" INCLUDE (%s)", strings.Join(quoteIdentSlice(idx.IncludeColumns, opts.PreserveSourceCase), ", "))
+			}
+			nullsClause := ""
+			if idx.Unique && idx.NullsNotDistinct && opts.PreserveMSSQLUniqueNull {
+				nullsClause = " NULLS NOT DISTINCT"
+				assess.Findings = append(assess.Findings, Finding{
+					Object:   pgTable + "." + idx.Name,
+					Category: "KEY",
+					Status:   StatusAuto,
+					Source:   "SQL Server UNIQUE (single NULL)",
+					Target:   "PG 15+ UNIQUE NULLS NOT DISTINCT",
+					Message:  "Preserved SQL Server single-NULL uniqueness semantics using PostgreSQL 15+ NULLS NOT DISTINCT",
+				})
+				assess.AutoConverted++
+			}
+			whereClause := ""
+			if strings.TrimSpace(idx.WhereExpr) != "" {
+				whereClause = " WHERE " + translateExpression(ds.Engine, idx.WhereExpr)
+			}
+
 			if idx.Method == "fulltext" {
-				// Translate MySQL FULLTEXT index into PostgreSQL GIN to_tsvector index!
 				vecExpr := fmt.Sprintf("to_tsvector('english', %s)", strings.Join(idxCols, " || ' ' || "))
 				fmt.Fprintf(&post, "CREATE INDEX %s%s ON %s USING GIN ((%s));\n", conc, idxName, qualTable, vecExpr)
 				assess.Findings = append(assess.Findings, Finding{
@@ -189,9 +301,34 @@ func ToPostgres(ds catalog.DatabaseSchema, opts Options) Result {
 					Remediation: "Rewrite MATCH(...) AGAINST(...) queries to use @@ plainto_tsquery('english', ...)",
 				})
 				assess.WithCaveats++
+			} else if idx.Method == "spatial" {
+				fmt.Fprintf(&post, "CREATE INDEX %s%s ON %s USING GIST (%s);\n", conc, idxName, qualTable, strings.Join(idxCols, ", "))
+				assess.Findings = append(assess.Findings, Finding{
+					Object:      pgTable + "." + idx.Name,
+					Category:    "INDEX",
+					Status:      StatusCaveat,
+					Source:      "SPATIAL KEY",
+					Target:      "GIST (PostGIS)",
+					Message:     "Converted MySQL SPATIAL index to PostgreSQL GiST index",
+					Remediation: "Ensure PostGIS extension is installed before applying post-data DDL",
+				})
+				assess.WithCaveats++
 			} else {
-				fmt.Fprintf(&post, "CREATE %sINDEX %s%s ON %s (%s);\n", uniq, conc, idxName, qualTable, strings.Join(idxCols, ", "))
-				assess.AutoConverted++
+				fmt.Fprintf(&post, "CREATE %sINDEX %s%s ON %s (%s)%s%s%s;\n",
+					uniq, conc, idxName, qualTable, strings.Join(idxCols, ", "), incClause, nullsClause, whereClause)
+				if hasPrefix {
+					assess.Findings = append(assess.Findings, Finding{
+						Object:   pgTable + "." + idx.Name,
+						Category: "INDEX",
+						Status:   StatusCaveat,
+						Source:   "MySQL prefix index col(N)",
+						Target:   "Functional index LEFT(col, N)",
+						Message:  "Translated MySQL prefix length index to PostgreSQL expression index LEFT(col, N)",
+					})
+					assess.WithCaveats++
+				} else {
+					assess.AutoConverted++
+				}
 			}
 		}
 
@@ -287,10 +424,46 @@ $$ LANGUAGE plpgsql;
 }
 
 func mapColumnType(engine conn.Engine, pgSchema, pgTable, pgCol string, col catalog.Column, opts Options, pre *strings.Builder) (string, []string, *Finding) {
-	if engine == conn.EngineSQLServer {
-		return mapSQLServerType(pgTable, pgCol, col)
+	switch engine {
+	case conn.EngineSQLServer:
+		return mapSQLServerType(pgTable, pgCol, col, opts)
+	case conn.EngineSQLite:
+		return mapSQLiteType(col)
+	default:
+		return mapMySQLType(pgSchema, pgTable, pgCol, col, opts, pre)
 	}
-	return mapMySQLType(pgSchema, pgTable, pgCol, col, opts, pre)
+}
+
+func mapSQLiteType(col catalog.Column) (string, []string, *Finding) {
+	dt := strings.ToLower(col.DataType)
+	switch {
+	case strings.Contains(dt, "int"):
+		if col.AutoIncrement {
+			return "BIGINT", nil, nil
+		}
+		return "BIGINT", nil, nil
+	case strings.Contains(dt, "real"), strings.Contains(dt, "floa"), strings.Contains(dt, "doub"):
+		return "DOUBLE PRECISION", nil, nil
+	case strings.Contains(dt, "blob"):
+		return "BYTEA", nil, nil
+	case strings.Contains(dt, "bool"):
+		return "BOOLEAN", nil, nil
+	case strings.Contains(dt, "dec"), strings.Contains(dt, "num"):
+		return "NUMERIC", nil, nil
+	case strings.Contains(dt, "time"), strings.Contains(dt, "date"):
+		return "TIMESTAMPTZ", nil, nil
+	default:
+		return "TEXT", nil, nil
+	}
+}
+
+func isPromotableIntFamily(childPG, parentPG string) bool {
+	rank := map[string]int{
+		"SMALLINT": 1, "INTEGER": 2, "BIGINT": 3, "NUMERIC(20,0)": 4,
+	}
+	cr, ok1 := rank[strings.ToUpper(childPG)]
+	pr, ok2 := rank[strings.ToUpper(parentPG)]
+	return ok1 && ok2 && pr > cr
 }
 
 func mapMySQLType(pgSchema, pgTable, pgCol string, col catalog.Column, opts Options, pre *strings.Builder) (string, []string, *Finding) {
@@ -369,6 +542,9 @@ func mapMySQLType(pgSchema, pgTable, pgCol string, col catalog.Column, opts Opti
 		return "NUMERIC", nil, nil
 
 	case "varchar":
+		if opts.CaseInsensitiveText {
+			return "CITEXT", nil, nil
+		}
 		if col.Length > 0 {
 			return fmt.Sprintf("VARCHAR(%d)", col.Length), nil, nil
 		}
@@ -381,6 +557,9 @@ func mapMySQLType(pgSchema, pgTable, pgCol string, col catalog.Column, opts Opti
 		return "CHAR(1)", nil, nil
 
 	case "tinytext", "text", "mediumtext", "longtext":
+		if opts.CaseInsensitiveText {
+			return "CITEXT", nil, nil
+		}
 		return "TEXT", nil, nil
 
 	case "json":
@@ -389,7 +568,16 @@ func mapMySQLType(pgSchema, pgTable, pgCol string, col catalog.Column, opts Opti
 		}
 		return "JSON", nil, nil
 
-	case "blob", "tinyblob", "mediumblob", "longblob", "binary", "varbinary":
+	case "binary":
+		if opts.Binary16AsUUID && col.Length == 16 {
+			return "UUID", nil, &Finding{
+				Object: obj, Category: "TYPE", Status: StatusAuto, Source: "BINARY(16)", Target: "UUID",
+				Message: "Converted MySQL BINARY(16) UUID storage column to native PostgreSQL UUID",
+			}
+		}
+		return "BYTEA", nil, nil
+
+	case "blob", "tinyblob", "mediumblob", "longblob", "varbinary":
 		return "BYTEA", nil, nil
 
 	case "date":
@@ -448,7 +636,7 @@ func mapMySQLType(pgSchema, pgTable, pgCol string, col catalog.Column, opts Opti
 	}
 }
 
-func mapSQLServerType(pgTable, pgCol string, col catalog.Column) (string, []string, *Finding) {
+func mapSQLServerType(pgTable, pgCol string, col catalog.Column, opts Options) (string, []string, *Finding) {
 	dt := strings.ToLower(col.DataType)
 	qCol := QuotePGIdent(pgCol)
 	obj := pgTable + "." + pgCol
@@ -500,6 +688,9 @@ func mapSQLServerType(pgTable, pgCol string, col catalog.Column) (string, []stri
 		return "UUID", nil, nil
 
 	case "nvarchar", "varchar":
+		if opts.CaseInsensitiveText {
+			return "CITEXT", nil, nil
+		}
 		if col.Length <= 0 || col.Length == -1 || strings.Contains(strings.ToLower(col.RawType), "(max)") {
 			return "TEXT", nil, nil
 		}

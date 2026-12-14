@@ -10,15 +10,16 @@ import (
 )
 
 var (
-	reCreateTable = regexp.MustCompile(`(?is)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)\s*\(`)
-	reCreateIndex = regexp.MustCompile(`(?is)\bCREATE\s+(UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX\s+([^\s]+)\s+ON\s+([^\s(]+)\s*\(([^)]+)\)`)
-	reCreateView  = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?VIEW\s+([^\s]+)\s+AS\s+(.+)`)
-	reIdentity    = regexp.MustCompile(`(?i)\bIDENTITY\s*(?:\(\s*(\d+)\s*,\s*(\d+)\s*\))?`)
-	reDefault     = regexp.MustCompile(`(?i)\bDEFAULT\s+(\((?:[^()]+|\([^()]*\))*\)|'[^']*'|b'[01]+'|[^\s,]+)`)
+	reCreateTable  = regexp.MustCompile(`(?is)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)\s*\(`)
+	reCreateIndex  = regexp.MustCompile(`(?is)\bCREATE\s+(UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX\s+([^\s]+)\s+ON\s+([^\s(]+)\s*\(([^)]+)\)(?:\s+INCLUDE\s*\(([^)]+)\))?(?:\s+WHERE\s+(.+))?`)
+	reCreateView   = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?VIEW\s+([^\s]+)\s+AS\s+(.+)`)
+	reIdentity     = regexp.MustCompile(`(?i)\bIDENTITY\s*(?:\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\))?`)
+	reGeneratedCol = regexp.MustCompile(`(?is)\bGENERATED\s+ALWAYS\s+AS\s*\((.+)\)\s*(STORED|VIRTUAL)?`)
+	reDefault      = regexp.MustCompile(`(?i)\bDEFAULT\s+(\((?:[^()]+|\([^()]*\))*\)|'[^']*'|b'[01]+'|[^\s,]+)`)
 	reFKInline    = regexp.MustCompile(`(?i)^(?:CONSTRAINT\s+([^\s]+)\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([^\s(]+)\s*\(([^)]+)\)(.*)`)
 	rePKConstraint = regexp.MustCompile(`(?i)^(?:CONSTRAINT\s+([^\s]+)\s+)?PRIMARY\s+KEY\s*(?:CLUSTERED|NONCLUSTERED)?\s*\(([^)]+)\)`)
-	reUniqueKey   = regexp.MustCompile(`(?i)^(?:CONSTRAINT\s+([^\s]+)\s+)?UNIQUE\s*(?:KEY|INDEX)?\s*(?:([^\s(]+)\s*)?\(([^)]+)\)`)
-	reMySQLKey    = regexp.MustCompile(`(?i)^(?:(FULLTEXT|SPATIAL)\s+)?(?:KEY|INDEX)\s+([^\s(]+)\s*\(([^)]+)\)`)
+	reUniqueKey    = regexp.MustCompile(`(?i)^(?:CONSTRAINT\s+([^\s]+)\s+)?UNIQUE\s*(?:KEY|INDEX)?\s*(?:([^\s(]+)\s*)?\(((?:[^()]|\([^)]*\))+)\)`)
+	reMySQLKey     = regexp.MustCompile(`(?i)^(?:(FULLTEXT|SPATIAL)\s+)?(?:KEY|INDEX)\s+([^\s(]+)\s*\(((?:[^()]|\([^)]*\))+)\)`)
 	reCheck       = regexp.MustCompile(`(?i)^(?:CONSTRAINT\s+([^\s]+)\s+)?CHECK\s*\((.+)\)$`)
 	reOnDelete    = regexp.MustCompile(`(?i)\bON\s+DELETE\s+(CASCADE|SET\s+NULL|SET\s+DEFAULT|RESTRICT|NO\s+ACTION)`)
 	reOnUpdate    = regexp.MustCompile(`(?i)\bON\s+UPDATE\s+(CASCADE|SET\s+NULL|SET\s+DEFAULT|RESTRICT|NO\s+ACTION)`)
@@ -52,18 +53,34 @@ func ParseDDL(sqlText string, engine conn.Engine) (DatabaseSchema, error) {
 			continue
 		}
 
-		// Standalone CREATE [UNIQUE] INDEX
+		// Standalone CREATE [UNIQUE] INDEX ... [INCLUDE (...)] [WHERE ...]
 		if m := reCreateIndex.FindStringSubmatch(s); m != nil {
 			unique := strings.TrimSpace(m[1]) != ""
 			idxName := cleanIdent(m[2])
 			_, tblName := splitSchemaTable(m[3], engine)
-			cols := parseIdentList(m[4])
+			cols, prefixes := parseIdentListWithPrefix(m[4])
+			var includeCols []string
+			if strings.TrimSpace(m[5]) != "" {
+				includeCols = parseIdentList(m[5])
+			}
+			whereExpr := strings.TrimSpace(m[6])
+			// Strip trailing SQL Server storage options like `WITH (...) ON [PRIMARY]`
+			if wIdx := strings.Index(strings.ToUpper(whereExpr), " WITH "); wIdx > 0 {
+				whereExpr = strings.TrimSpace(whereExpr[:wIdx])
+			}
+			if onIdx := strings.Index(strings.ToUpper(whereExpr), " ON "); onIdx > 0 {
+				whereExpr = strings.TrimSpace(whereExpr[:onIdx])
+			}
 			if pos, ok := tblIdx[strings.ToLower(tblName)]; ok {
 				ds.Tables[pos].Indexes = append(ds.Tables[pos].Indexes, Index{
-					Name:    idxName,
-					Columns: cols,
-					Unique:  unique,
-					Method:  "btree",
+					Name:             idxName,
+					Columns:          cols,
+					IncludeColumns:   includeCols,
+					PrefixLengths:    prefixes,
+					Unique:           unique,
+					NullsNotDistinct: unique && engine == conn.EngineSQLServer && whereExpr == "",
+					Method:           "btree",
+					WhereExpr:        whereExpr,
 				})
 			}
 			continue
@@ -129,15 +146,22 @@ func parseTableBody(tbl *Table, body string, engine conn.Engine) {
 			if name == "" {
 				name = cleanIdent(m[2])
 			}
-			cols := parseIdentList(m[3])
+			cols, prefixes := parseIdentListWithPrefix(m[3])
 			if name == "" && len(cols) > 0 {
 				name = fmt.Sprintf("uq_%s_%s", tbl.Name, strings.Join(cols, "_"))
 			}
-			tbl.Indexes = append(tbl.Indexes, Index{Name: name, Columns: cols, Unique: true, Method: "btree"})
+			tbl.Indexes = append(tbl.Indexes, Index{
+				Name:             name,
+				Columns:          cols,
+				PrefixLengths:    prefixes,
+				Unique:           true,
+				NullsNotDistinct: engine == conn.EngineSQLServer,
+				Method:           "btree",
+			})
 			continue
 		}
 
-		// MySQL inline KEY / INDEX / FULLTEXT KEY
+		// MySQL inline KEY / INDEX / FULLTEXT KEY / SPATIAL KEY
 		if m := reMySQLKey.FindStringSubmatch(item); m != nil {
 			method := "btree"
 			if strings.EqualFold(m[1], "FULLTEXT") {
@@ -145,10 +169,12 @@ func parseTableBody(tbl *Table, body string, engine conn.Engine) {
 			} else if strings.EqualFold(m[1], "SPATIAL") {
 				method = "spatial"
 			}
+			cols, prefixes := parseIdentListWithPrefix(m[3])
 			tbl.Indexes = append(tbl.Indexes, Index{
-				Name:    cleanIdent(m[2]),
-				Columns: parseIdentList(m[3]),
-				Method:  method,
+				Name:          cleanIdent(m[2]),
+				Columns:       cols,
+				PrefixLengths: prefixes,
+				Method:        method,
 			})
 			continue
 		}
@@ -229,6 +255,10 @@ func parseColumnDef(def string, _ conn.Engine) (Column, bool) {
 	}
 	if strings.Contains(upperTail, "ON UPDATE CURRENT_TIMESTAMP") {
 		col.OnUpdateNow = true
+	}
+	if gm := reGeneratedCol.FindStringSubmatch(tail); gm != nil {
+		col.GeneratedExpr = strings.TrimSpace(gm[1])
+		col.GeneratedStored = !strings.EqualFold(strings.TrimSpace(gm[2]), "VIRTUAL")
 	}
 	if dm := reDefault.FindStringSubmatch(tail); dm != nil {
 		col.DefaultExpr = strings.TrimSpace(dm[1])
@@ -503,20 +533,38 @@ func splitSchemaTable(raw string, engine conn.Engine) (string, string) {
 }
 
 func parseIdentList(raw string) []string {
+	cols, _ := parseIdentListWithPrefix(raw)
+	return cols
+}
+
+func parseIdentListWithPrefix(raw string) ([]string, map[string]int) {
 	parts := splitTopLevelCSV(raw)
 	out := make([]string, 0, len(parts))
+	var prefixes map[string]int
 	for _, p := range parts {
-		// Strip trailing ASC/DESC or MySQL prefix length `(20)`
 		tok := strings.TrimSpace(p)
+		prefixLen := 0
 		if idx := strings.IndexByte(tok, '('); idx > 0 {
+			if end := strings.IndexByte(tok[idx:], ')'); end > 1 {
+				if n, err := strconv.Atoi(strings.TrimSpace(tok[idx+1 : idx+end])); err == nil && n > 0 {
+					prefixLen = n
+				}
+			}
 			tok = tok[:idx]
 		}
 		fields := strings.Fields(tok)
 		if len(fields) > 0 {
-			out = append(out, cleanIdent(fields[0]))
+			name := cleanIdent(fields[0])
+			out = append(out, name)
+			if prefixLen > 0 {
+				if prefixes == nil {
+					prefixes = make(map[string]int)
+				}
+				prefixes[strings.ToLower(name)] = prefixLen
+			}
 		}
 	}
-	return out
+	return out, prefixes
 }
 
 func cleanIdent(s string) string {

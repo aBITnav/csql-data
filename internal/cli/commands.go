@@ -13,6 +13,7 @@ import (
 	"github.com/aBITnav/csql-data/internal/conn"
 	"github.com/aBITnav/csql-data/internal/convert"
 	"github.com/aBITnav/csql-data/internal/datagen"
+	"github.com/aBITnav/csql-data/internal/storage"
 	"github.com/aBITnav/csql-data/internal/transfer"
 	"github.com/spf13/cobra"
 )
@@ -53,6 +54,9 @@ func newConvertCmd(app *App) *cobra.Command {
 		jsonAsJSONB    bool
 		enumNative     bool
 		concurrentIdxs bool
+		mssqlUniqNull  bool
+		bin16UUID      bool
+		ciText         bool
 	)
 
 	cmd := &cobra.Command{
@@ -67,14 +71,17 @@ func newConvertCmd(app *App) *cobra.Command {
 				return err
 			}
 			opts := convert.Options{
-				TargetSchema:        targetSchema,
-				PreserveSourceCase:  preserveCase,
-				PreserveDBOSchema:   preserveDBO,
-				TinyInt1AsBool:      tinyInt1Bool,
-				JSONAsJSONB:         jsonAsJSONB,
-				EnumAsNativeType:    enumNative,
-				IndexesConcurrently: concurrentIdxs,
-				FKNotValid:          true,
+				TargetSchema:            targetSchema,
+				PreserveSourceCase:      preserveCase,
+				PreserveDBOSchema:       preserveDBO,
+				TinyInt1AsBool:          tinyInt1Bool,
+				JSONAsJSONB:             jsonAsJSONB,
+				EnumAsNativeType:        enumNative,
+				IndexesConcurrently:     concurrentIdxs,
+				FKNotValid:              true,
+				PreserveMSSQLUniqueNull: mssqlUniqNull,
+				Binary16AsUUID:          bin16UUID,
+				CaseInsensitiveText:     ciText,
 			}
 			res := convert.ToPostgres(ds, opts)
 
@@ -132,6 +139,9 @@ func newConvertCmd(app *App) *cobra.Command {
 	f.BoolVar(&jsonAsJSONB, "json-as-jsonb", true, "Convert MySQL JSON columns to PostgreSQL JSONB")
 	f.BoolVar(&enumNative, "enum-as-type", true, "Convert MySQL ENUM to PostgreSQL CREATE TYPE ... AS ENUM")
 	f.BoolVar(&concurrentIdxs, "concurrent-indexes", false, "Emit CREATE INDEX CONCURRENTLY in post-data DDL")
+	f.BoolVar(&mssqlUniqNull, "preserve-mssql-unique-nulls", true, "Emit PG 15+ UNIQUE NULLS NOT DISTINCT for SQL Server unique constraints")
+	f.BoolVar(&bin16UUID, "binary16-as-uuid", false, "Convert MySQL BINARY(16) columns to PostgreSQL UUID")
+	f.BoolVar(&ciText, "ci-text", false, "Map varchar/text columns to PostgreSQL CITEXT for case-insensitive collation parity")
 	return cmd
 }
 
@@ -613,6 +623,43 @@ func newExportCmd(app *App) *cobra.Command {
 				return err
 			}
 
+			if _, _, isGCS := storage.ParseGCSURI(outDir); isGCS {
+				st, sErr := storage.Open(ctx, outDir, "")
+				if sErr != nil {
+					return sErr
+				}
+				defer st.Close()
+				sw, sErr := transfer.NewStoreBatchWriter(ctx, st, fmtKind, compress)
+				if sErr != nil {
+					return sErr
+				}
+				// Stream directly to GCS using portable/transfer ExportToWriter
+				rep, err := transfer.ExportToWriter(ctx, transfer.ExportOptions{
+					DB:         h.DB,
+					Engine:     h.Target.Engine,
+					Tables:     selected,
+					Format:     fmtKind,
+					Compress:   compress,
+					BatchSize:  batchSize,
+					MaxTPS:     maxTPS,
+					MaxRate:    rateBytes,
+					Where:      whereFlag,
+					Checkpoint: cp,
+				}, sw)
+				if cErr := sw.Close(); cErr != nil && err == nil {
+					err = cErr
+				}
+				if err != nil {
+					return err
+				}
+				if app.JSONOutput {
+					return app.EmitJSON("export", rep)
+				}
+				fmt.Fprintf(app.Stdout, "Export complete -> %s: %d tables (%d skipped), %d rows in %.2fs\n",
+					outDir, rep.TablesProcessed, rep.TablesSkipped, rep.TotalRows, rep.DurationSec)
+				return nil
+			}
+
 			rep, err := transfer.Export(ctx, transfer.ExportOptions{
 				DB:         h.DB,
 				Engine:     h.Target.Engine,
@@ -698,16 +745,40 @@ func newImportCmd(app *App) *cobra.Command {
 			throttle := datagen.NewThrottle(maxTPS, rateBytes)
 			start := time.Now()
 
-			totalRows, err := transfer.ReadRowsFromFile(filePath, fmtKind, batchSize, func(cols []string, rows [][]any) error {
-				if err := throttle.Wait(ctx, len(rows), len(rows)*128); err != nil {
-					return err
+			var totalRows int64
+			if bucket, objPath, isGCS := storage.ParseGCSURI(filePath); isGCS {
+				st, sErr := storage.NewGCSStore(ctx, bucket, "", "")
+				if sErr != nil {
+					return sErr
 				}
-				tbl := catalog.Table{Schema: schemaStr, Name: tableName, Columns: make([]catalog.Column, len(cols))}
-				for i, c := range cols {
-					tbl.Columns[i] = catalog.Column{Name: c}
+				defer st.Close()
+				rc, rErr := st.OpenReader(ctx, objPath)
+				if rErr != nil {
+					return rErr
 				}
-				return writer.WriteBatch(ctx, tbl, rows)
-			})
+				defer rc.Close()
+				totalRows, err = transfer.ReadRowsFromReader(rc, strings.HasSuffix(strings.ToLower(objPath), ".gz"), fmtKind, batchSize, func(cols []string, rows [][]any) error {
+					if err := throttle.Wait(ctx, len(rows), len(rows)*128); err != nil {
+						return err
+					}
+					tbl := catalog.Table{Schema: schemaStr, Name: tableName, Columns: make([]catalog.Column, len(cols))}
+					for i, c := range cols {
+						tbl.Columns[i] = catalog.Column{Name: c}
+					}
+					return writer.WriteBatch(ctx, tbl, rows)
+				})
+			} else {
+				totalRows, err = transfer.ReadRowsFromFile(filePath, fmtKind, batchSize, func(cols []string, rows [][]any) error {
+					if err := throttle.Wait(ctx, len(rows), len(rows)*128); err != nil {
+						return err
+					}
+					tbl := catalog.Table{Schema: schemaStr, Name: tableName, Columns: make([]catalog.Column, len(cols))}
+					for i, c := range cols {
+						tbl.Columns[i] = catalog.Column{Name: c}
+					}
+					return writer.WriteBatch(ctx, tbl, rows)
+				})
+			}
 			if err != nil {
 				return err
 			}

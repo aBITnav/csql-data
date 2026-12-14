@@ -1,6 +1,8 @@
 package convert
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -48,26 +50,30 @@ type Assessment struct {
 	Findings         []Finding   `json:"findings,omitempty"`
 }
 
-// Options configures MySQL / SQL Server -> PostgreSQL DDL & data conversion.
+// Options configures MySQL / SQL Server / SQLite -> PostgreSQL DDL & data conversion.
 type Options struct {
-	TargetSchema        string // defaults to "public"
-	PreserveSourceCase  bool   // if false, normalizes identifiers to idiomatic PG snake_case/lowercase
-	PreserveDBOSchema   bool   // if false, maps SQL Server `dbo` -> TargetSchema ("public")
-	TinyInt1AsBool      bool   // MySQL tinyint(1) -> BOOLEAN (default true)
-	JSONAsJSONB         bool   // MySQL JSON -> JSONB (default true)
-	EnumAsNativeType    bool   // MySQL ENUM -> CREATE TYPE ... AS ENUM (else TEXT + CHECK)
-	IndexesConcurrently bool   // emit CREATE INDEX CONCURRENTLY in post-data DDL
-	FKNotValid          bool   // emit ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID + VALIDATE
+	TargetSchema            string // defaults to "public"
+	PreserveSourceCase      bool   // if false, normalizes identifiers to idiomatic PG snake_case/lowercase
+	PreserveDBOSchema       bool   // if false, maps SQL Server `dbo` -> TargetSchema ("public")
+	TinyInt1AsBool          bool   // MySQL tinyint(1) -> BOOLEAN (default true)
+	JSONAsJSONB             bool   // MySQL JSON -> JSONB (default true)
+	EnumAsNativeType        bool   // MySQL ENUM -> CREATE TYPE ... AS ENUM (else TEXT + CHECK)
+	IndexesConcurrently     bool   // emit CREATE INDEX CONCURRENTLY in post-data DDL
+	FKNotValid              bool   // emit ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID + VALIDATE
+	PreserveMSSQLUniqueNull bool   // emit PG15+ UNIQUE NULLS NOT DISTINCT for SQL Server unique constraints
+	Binary16AsUUID          bool   // MySQL BINARY(16) -> UUID (common Hibernate/UUID storage pattern)
+	CaseInsensitiveText     bool   // map string columns to CITEXT for MySQL/MSSQL CI collation parity
 }
 
 // DefaultOptions returns production-recommended PostgreSQL target settings.
 func DefaultOptions() Options {
 	return Options{
-		TargetSchema:     "public",
-		TinyInt1AsBool:   true,
-		JSONAsJSONB:      true,
-		EnumAsNativeType: true,
-		FKNotValid:       true,
+		TargetSchema:            "public",
+		TinyInt1AsBool:          true,
+		JSONAsJSONB:             true,
+		EnumAsNativeType:        true,
+		FKNotValid:              true,
+		PreserveMSSQLUniqueNull: true,
 	}
 }
 
@@ -178,13 +184,25 @@ var pgReserved = map[string]bool{
 	"when": true, "where": true, "window": true, "with": true,
 }
 
+// SafePGName enforces PostgreSQL's 63-byte NAMEDATALEN limit by deterministically hashing
+// any identifier longer than 63 bytes to prevent silent truncation collisions.
+func SafePGName(ident string) (string, bool) {
+	if len(ident) <= 63 {
+		return ident, false
+	}
+	sum := sha256.Sum256([]byte(ident))
+	suffix := "_" + hex.EncodeToString(sum[:4]) // 9 bytes
+	return ident[:63-len(suffix)] + suffix, true
+}
+
 // NormalizeIdent converts a MySQL/SQL Server identifier into a safe PostgreSQL identifier.
 func NormalizeIdent(name string, preserveCase bool) string {
 	clean := strings.TrimSpace(strings.Trim(name, "`\"[]"))
 	if !preserveCase {
 		clean = toSnakeLower(clean)
 	}
-	return clean
+	safe, _ := SafePGName(clean)
+	return safe
 }
 
 // QuotePGIdent quotes a PostgreSQL identifier when it is reserved, mixed-case, or contains special chars.

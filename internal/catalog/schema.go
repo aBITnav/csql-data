@@ -54,11 +54,14 @@ type Column struct {
 
 // Index represents a secondary or unique index.
 type Index struct {
-	Name      string   `json:"name"`
-	Columns   []string `json:"columns"`
-	Unique    bool     `json:"unique,omitempty"`
-	Method    string   `json:"method,omitempty"` // btree, hash, gin, fulltext
-	WhereExpr string   `json:"whereExpr,omitempty"`
+	Name             string         `json:"name"`
+	Columns          []string       `json:"columns"`
+	IncludeColumns   []string       `json:"includeColumns,omitempty"`   // SQL Server INCLUDE (...) covering columns
+	PrefixLengths    map[string]int `json:"prefixLengths,omitempty"`    // MySQL prefix index lengths e.g. email(20)
+	Unique           bool           `json:"unique,omitempty"`
+	NullsNotDistinct bool           `json:"nullsNotDistinct,omitempty"` // SQL Server strict single-NULL unique index
+	Method           string         `json:"method,omitempty"`           // btree, hash, gin, fulltext, spatial
+	WhereExpr        string         `json:"whereExpr,omitempty"`        // Filtered / partial index predicate
 }
 
 // ForeignKey models a referential integrity constraint.
@@ -206,9 +209,112 @@ func Introspect(ctx context.Context, db *sql.DB, engine conn.Engine, database st
 		return introspectMySQL(ctx, db, database)
 	case conn.EngineSQLServer:
 		return introspectSQLServer(ctx, db, database)
+	case conn.EngineSQLite:
+		return introspectSQLite(ctx, db, database)
 	default:
 		return DatabaseSchema{}, fmt.Errorf("unsupported engine for introspection: %q", engine)
 	}
+}
+
+func introspectSQLite(ctx context.Context, db *sql.DB, database string) (DatabaseSchema, error) {
+	ds := DatabaseSchema{Engine: conn.EngineSQLite, Database: database}
+	rows, err := db.QueryContext(ctx, `
+		SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+		ORDER BY name
+	`)
+	if err != nil {
+		return ds, fmt.Errorf("introspecting sqlite tables: %w", err)
+	}
+	var tblNames []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil {
+			tblNames = append(tblNames, name)
+		}
+	}
+	rows.Close()
+
+	for _, name := range tblNames {
+		t := Table{Schema: "main", Name: name}
+		// Columns via PRAGMA table_info
+		cRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info("%s")`, strings.ReplaceAll(name, `"`, `""`)))
+		if err != nil {
+			return ds, err
+		}
+		pkCols := map[int]string{}
+		for cRows.Next() {
+			var cid, notNull, pkOrder int
+			var colName, colType string
+			var dflt sql.NullString
+			if err := cRows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pkOrder); err == nil {
+				baseType, _ := splitTypeArgs(colType)
+				col := Column{
+					Name:        colName,
+					RawType:     colType,
+					DataType:    strings.ToLower(strings.TrimSpace(baseType)),
+					Nullable:    notNull == 0,
+					DefaultExpr: dflt.String,
+				}
+				if pkOrder > 0 {
+					pkCols[pkOrder] = colName
+					if strings.EqualFold(col.DataType, "integer") || strings.EqualFold(col.DataType, "int") {
+						col.AutoIncrement = true
+					}
+				}
+				t.Columns = append(t.Columns, col)
+			}
+		}
+		cRows.Close()
+		for i := 1; i <= len(pkCols); i++ {
+			if c, ok := pkCols[i]; ok {
+				t.PrimaryKey = append(t.PrimaryKey, c)
+			}
+		}
+
+		// Foreign keys via PRAGMA foreign_key_list
+		fkRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA foreign_key_list("%s")`, strings.ReplaceAll(name, `"`, `""`)))
+		if err == nil {
+			for fkRows.Next() {
+				var id, seq int
+				var refTbl, fromCol, toCol, onUpd, onDel, match string
+				if err := fkRows.Scan(&id, &seq, &refTbl, &fromCol, &toCol, &onUpd, &onDel, &match); err == nil {
+					fkName := fmt.Sprintf("fk_%s_%d", name, id)
+					appendFK(&t, fkName, fromCol, "main", refTbl, toCol, onDel, onUpd)
+				}
+			}
+			fkRows.Close()
+		}
+
+		// Indexes via PRAGMA index_list + index_info
+		idxRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA index_list("%s")`, strings.ReplaceAll(name, `"`, `""`)))
+		if err == nil {
+			for idxRows.Next() {
+				var seq, uniq, partial int
+				var idxName, origin string
+				if err := idxRows.Scan(&seq, &idxName, &uniq, &origin, &partial); err == nil {
+					if origin == "pk" {
+						continue
+					}
+					iiRows, iErr := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA index_info("%s")`, strings.ReplaceAll(idxName, `"`, `""`)))
+					if iErr == nil {
+						for iiRows.Next() {
+							var seqno, cid int
+							var colName sql.NullString
+							if err := iiRows.Scan(&seqno, &cid, &colName); err == nil && colName.Valid {
+								appendIndex(&t, idxName, colName.String, uniq == 1, "btree")
+							}
+						}
+						iiRows.Close()
+					}
+				}
+			}
+			idxRows.Close()
+		}
+
+		ds.Tables = append(ds.Tables, t)
+	}
+	return ds, nil
 }
 
 func introspectPostgres(ctx context.Context, db *sql.DB, database string) (DatabaseSchema, error) {
