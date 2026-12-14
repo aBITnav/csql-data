@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>csql-data v5.0.0 — Interactive Control Console</title>
+<style>
+:root[data-theme="dark"]{--bg:#070b14;--glass:rgba(17,24,39,.72);--border:rgba(148,163,184,.18);--text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8;--accent2:#818cf8;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}
+:root[data-theme="light"]{--bg:#f1f5f9;--glass:rgba(255,255,255,.86);--border:rgba(15,23,42,.12);--text:#0f172a;--muted:#475569;--accent:#0284c7;--accent2:#4f46e5;--ok:#059669;--warn:#d97706;--bad:#dc2626}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(circle at 12% 10%,rgba(56,189,248,.16),transparent 38%),radial-gradient(circle at 88% 12%,rgba(129,140,248,.16),transparent 40%),var(--bg);color:var(--text);min-height:100vh}
+header{display:flex;justify-content:space-between;align-items:center;padding:1rem 1.75rem;border-bottom:1px solid var(--border);backdrop-filter:blur(16px);background:var(--glass);position:sticky;top:0;z-index:10}
+.brand{font-weight:800;font-size:1.15rem;letter-spacing:-.02em}
+.brand span{color:var(--accent)}
+main{max-width:1240px;margin:1.5rem auto;padding:0 1.25rem 3rem}
+.tabs{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1.25rem}
+.tab{background:var(--glass);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:.5rem 1.05rem;cursor:pointer;font-weight:600;font-size:.88rem}
+.tab.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border-color:transparent}
+.card{background:var(--glass);backdrop-filter:blur(16px);border:1px solid var(--border);border-radius:18px;padding:1.4rem;margin-bottom:1.25rem}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.85rem;margin-bottom:1rem}
+label{display:block;font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:.3rem}
+input,select{width:100%;padding:.6rem .75rem;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,.35);color:var(--text);font-size:.92rem}
+:root[data-theme="light"] input,:root[data-theme="light"] select{background:#fff}
+button.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border:0;border-radius:10px;padding:.62rem 1.1rem;font-weight:700;cursor:pointer}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:.55rem .95rem;font-weight:600;cursor:pointer}
+pre{background:rgba(2,6,23,.65);color:#e2e8f0;border:1px solid var(--border);border-radius:12px;padding:1rem;overflow:auto;max-height:420px;font-size:.82rem}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.85rem;margin:1rem 0}
+.kpi div{padding:1rem;border-radius:14px;border:1px solid var(--border);background:rgba(148,163,184,.06)}
+.kpi small{display:block;color:var(--muted);font-size:.76rem;text-transform:uppercase}
+.kpi strong{font-size:1.45rem}
+.pane{display:none}.pane.active{display:block}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">csql-data <span>Control Console</span> <small id="ver" style="color:var(--muted);font-weight:500"></small></div>
+  <button class="ghost" onclick="toggleTheme()">Dark / Light</button>
+</header>
+<main>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('impact',this)">WAL &amp; Cost Simulator</button>
+    <button class="tab" onclick="showTab('sandbox',this)">Sandbox Snapshot / Diff / Rollback</button>
+    <button class="tab" onclick="showTab('inspect',this)">Schema, Preflight &amp; PII Heatmap</button>
+    <button class="tab" onclick="showTab('doctor',this)">Multi-Cloud IaC Doctor</button>
+  </div>
+
+  <section id="pane-impact" class="pane active card">
+    <h2 style="margin-top:0">Cloud SQL / PostgreSQL WAL, Bloat &amp; Data Protection Cost Simulator</h2>
+    <div class="row">
+      <div><label>Rows</label><input id="imp-rows" type="number" value="100000000"></div>
+      <div><label>Avg Row Bytes</label><input id="imp-bytes" type="number" value="512"></div>
+      <div><label>Secondary Indexes</label><input id="imp-idx" type="number" value="4"></div>
+      <div><label>Duration (min)</label><input id="imp-dur" type="number" value="60"></div>
+      <div><label>Bulk Load Mode</label><select id="imp-mode"><option value="copy_logged">copy_logged</option><option value="copy_unlogged">copy_unlogged</option><option value="row_by_row">row_by_row</option></select></div>
+    </div>
+    <button class="primary" onclick="runImpact()">Simulate Impact</button>
+    <div id="imp-kpis" class="kpi"></div>
+    <pre id="imp-out">Click "Simulate Impact" to compute disk footprint, WAL MB/s, XID risk &amp; monthly cost.</pre>
+  </section>
+
+  <section id="pane-sandbox" class="pane card">
+    <h2 style="margin-top:0">1-Click Agent Sandbox Snapshot, Diff &amp; Rollback</h2>
+    <div class="row">
+      <div><label>Database URI</label><input id="sb-uri" placeholder="sqlite://./demo.db or postgres://..."></div>
+      <div><label>Snapshot Name</label><input id="sb-name" value="pre_change"></div>
+      <div><label>Store Dir</label><input id="sb-dir" value=".csql-sandboxes"></div>
+    </div>
+    <div style="display:flex;gap:.55rem;flex-wrap:wrap;margin-bottom:1rem">
+      <button class="primary" onclick="sbCall('/api/sandbox/snapshot')">Capture Snapshot</button>
+      <button class="ghost" onclick="sbCall('/api/sandbox/diff')">Compute Diff</button>
+      <button class="ghost" onclick="sbCall('/api/sandbox/restore')">1-Click Rollback</button>
+      <button class="ghost" onclick="sbList()">List Snapshots</button>
+    </div>
+    <pre id="sb-out">Ready for sandbox operations.</pre>
+  </section>
+
+  <section id="pane-inspect" class="pane card">
+    <h2 style="margin-top:0">Live Schema Explorer, Preflight Doctor &amp; PII Heatmap</h2>
+    <div class="row">
+      <div><label>Source Database URI</label><input id="in-uri" placeholder="sqlite://./demo.db or postgres://..."></div>
+      <div><label>Sample Rows / Table</label><input id="in-sample" type="number" value="500"></div>
+    </div>
+    <div style="display:flex;gap:.55rem;flex-wrap:wrap;margin-bottom:1rem">
+      <button class="primary" onclick="inspectCall('/api/preflight')">Run Preflight</button>
+      <button class="ghost" onclick="inspectCall('/api/pii')">Run PII Scan</button>
+      <button class="ghost" onclick="inspectCall('/api/schema')">Introspect FK Schema</button>
+    </div>
+    <pre id="in-out">Enter a database URI and run an analyzer.</pre>
+  </section>
+
+  <section id="pane-doctor" class="pane card">
+    <h2 style="margin-top:0">Multi-Cloud IaC Security Posture (GCP Cloud SQL · AWS RDS · Azure SQL)</h2>
+    <div class="row">
+      <div><label>Infrastructure Directory</label><input id="doc-dir" value="."></div>
+    </div>
+    <button class="primary" onclick="runDoctor()">Audit IaC Posture</button>
+    <pre id="doc-out">Click "Audit IaC Posture" to scan Terraform (.tf/.tfstate) &amp; Cloud Run YAML.</pre>
+  </section>
+</main>
+<script>
+function toggleTheme(){document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';}
+function showTab(name,btn){document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));document.getElementById('pane-'+name).classList.add('active');btn.classList.add('active');}
+async function postJSON(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
+async function runImpact(){
+  const res=await postJSON('/api/impact',{Rows:+document.getElementById('imp-rows').value,AvgRowBytes:+document.getElementById('imp-bytes').value,IndexCount:+document.getElementById('imp-idx').value,DurationMinutes:+document.getElementById('imp-dur').value,BulkLoadMode:document.getElementById('imp-mode').value});
+  document.getElementById('imp-kpis').innerHTML=`<div><small>Total Disk</small><strong>${res.totalDiskFootprintGb?.toFixed(2)} GB</strong></div><div><small>WAL Generated</small><strong>${res.walGeneratedGb?.toFixed(2)} GB</strong></div><div><small>XID Risk</small><strong>${res.xidWraparoundRisk}</strong></div><div><small>Est Storage / Mo</small><strong>$${res.estMonthlyStorageCostUsd?.toFixed(2)}</strong></div>`;
+  document.getElementById('imp-out').textContent=JSON.stringify(res,null,2);
+}
+async function sbCall(ep){const res=await postJSON(ep,{sourceUri:document.getElementById('sb-uri').value,name:document.getElementById('sb-name').value,storeDir:document.getElementById('sb-dir').value});document.getElementById('sb-out').textContent=JSON.stringify(res,null,2);}
+async function sbList(){const r=await fetch('/api/sandbox/list?storeDir='+encodeURIComponent(document.getElementById('sb-dir').value));document.getElementById('sb-out').textContent=JSON.stringify(await r.json(),null,2);}
+async function inspectCall(ep){const res=await postJSON(ep,{sourceUri:document.getElementById('in-uri').value,sampleRows:+document.getElementById('in-sample').value});document.getElementById('in-out').textContent=JSON.stringify(res,null,2);}
+async function runDoctor(){const res=await postJSON('/api/doctor',{dir:document.getElementById('doc-dir').value});document.getElementById('doc-out').textContent=JSON.stringify(res,null,2);}
+fetch('/api/health').then(r=>r.json()).then(d=>{document.getElementById('ver').textContent='v'+d.version;if(d.defaultSourceUri){document.getElementById('sb-uri').value=d.defaultSourceUri;document.getElementById('in-uri').value=d.defaultSourceUri;}if(d.defaultStoreDir)document.getElementById('sb-dir').value=d.defaultStoreDir;if(d.defaultInfraDir)document.getElementById('doc-dir').value=d.defaultInfraDir;});
+</script>
+</body>
+</html>

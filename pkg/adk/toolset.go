@@ -270,6 +270,15 @@ func buildReadOnlyTools(c *csqldata.Client) ([]tool.Tool, error) {
 		return nil, err
 	}
 
+	if err := add(functiontool.New(functiontool.Config{
+		Name:        "generate_dossier",
+		Description: "Generate a unified Executive Migration Readiness & Compliance Dossier (HTML + JSON) combining preflight, assess, pii-scan, scan-app, cloud-doctor & impact-sim.",
+	}, func(ctx agent.ToolContext, args csqldata.DossierArgs) (csqldata.DossierReport, error) {
+		return c.GenerateDossier(ctx, args)
+	})); err != nil {
+		return nil, err
+	}
+
 	return out, nil
 }
 
@@ -319,6 +328,36 @@ func buildWriteTools(c *csqldata.Client, requireConfirm bool) ([]tool.Tool, erro
 		RequireConfirmation: requireConfirm,
 	}, func(ctx agent.ToolContext, args csqldata.SubsetArgs) (csqldata.SubsetReport, error) {
 		return c.Subset(ctx, args)
+	})); err != nil {
+		return nil, err
+	}
+
+	if err := add(functiontool.New(functiontool.Config{
+		Name:                "cloud_cp",
+		Description:         "Stream objects directly across s3://, gs://, az://, and local disk with SHA-256 verification and optional --mask-pii, --sanitize, or --to-parquet.",
+		RequireConfirmation: requireConfirm,
+	}, func(ctx agent.ToolContext, args csqldata.CloudCopyArgs) (csqldata.CloudCopyReport, error) {
+		return c.CloudCopy(ctx, args)
+	})); err != nil {
+		return nil, err
+	}
+
+	if err := add(functiontool.New(functiontool.Config{
+		Name:                "ai_fix_migration",
+		Description:         "Auto-repair failing or lock-hazardous SQL migrations using Gemini or deterministic heuristics and verify them inside eval-migration sandbox.",
+		RequireConfirmation: requireConfirm,
+	}, func(ctx agent.ToolContext, args csqldata.AIFixArgs) (csqldata.AIFixReport, error) {
+		return c.AIFixMigration(ctx, args)
+	})); err != nil {
+		return nil, err
+	}
+
+	if err := add(functiontool.New(functiontool.Config{
+		Name:                "pipeline_run",
+		Description:         "Execute a declarative YAML/JSON migration pipeline DAG with durable resume checkpoints and automatic sandbox rollback on failure.",
+		RequireConfirmation: requireConfirm,
+	}, func(ctx agent.ToolContext, args csqldata.PipelineRunArgs) (csqldata.PipelineReport, error) {
+		return c.PipelineRun(ctx, args)
 	})); err != nil {
 		return nil, err
 	}

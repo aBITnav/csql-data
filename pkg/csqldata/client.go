@@ -11,10 +11,13 @@ import (
 	"io"
 	"strings"
 
+	"github.com/aBITnav/csql-data/internal/aifix"
 	"github.com/aBITnav/csql-data/internal/appscan"
 	"github.com/aBITnav/csql-data/internal/catalog"
+	"github.com/aBITnav/csql-data/internal/cloudcp"
 	"github.com/aBITnav/csql-data/internal/conn"
 	"github.com/aBITnav/csql-data/internal/convert"
+	"github.com/aBITnav/csql-data/internal/dossier"
 	"github.com/aBITnav/csql-data/internal/drdrill"
 	"github.com/aBITnav/csql-data/internal/evalmig"
 	"github.com/aBITnav/csql-data/internal/fuzzer"
@@ -23,6 +26,7 @@ import (
 	"github.com/aBITnav/csql-data/internal/mcp"
 	"github.com/aBITnav/csql-data/internal/nosql"
 	"github.com/aBITnav/csql-data/internal/pii"
+	"github.com/aBITnav/csql-data/internal/pipeline"
 	"github.com/aBITnav/csql-data/internal/preflight"
 	"github.com/aBITnav/csql-data/internal/redisops"
 	"github.com/aBITnav/csql-data/internal/roles"
@@ -250,6 +254,41 @@ type NoSQLConvertArgs struct {
 	SourceFormat  string `json:"format,omitempty" jsonschema:"Input dialect: auto, mongo, dynamodb, or ndjson."`
 	TargetMode    string `json:"mode,omitempty" jsonschema:"Target PG layout: jsonb or normalized."`
 	TargetDialect string `json:"target_dialect,omitempty" jsonschema:"Target dialect: postgres, alloydb, or spanner-pg."`
+}
+
+type DossierArgs struct {
+	Title         string `json:"title,omitempty" jsonschema:"Executive report title."`
+	Source        string `json:"source,omitempty" jsonschema:"Optional live database URI."`
+	AppDir        string `json:"app_dir,omitempty" jsonschema:"Optional application source directory."`
+	InfraDir      string `json:"infra_dir,omitempty" jsonschema:"Optional Terraform / Cloud Run YAML directory."`
+	TargetDialect string `json:"target_dialect,omitempty" jsonschema:"Target dialect: postgres, alloydb, or spanner-pg."`
+	OutDir        string `json:"out_dir,omitempty" jsonschema:"Optional directory to write migration-dossier.html and migration-dossier.json."`
+}
+
+type CloudCopyArgs struct {
+	From         string `json:"from" jsonschema:"Source path or cloud URI (local, gs://, s3://, az://)."`
+	To           string `json:"to" jsonschema:"Destination path or cloud URI (local, gs://, s3://, az://)."`
+	FromEndpoint string `json:"from_endpoint,omitempty" jsonschema:"Optional custom source endpoint."`
+	ToEndpoint   string `json:"to_endpoint,omitempty" jsonschema:"Optional custom destination endpoint."`
+	MaskPII      bool   `json:"mask_pii,omitempty" jsonschema:"Deterministically mask PII in transit."`
+	Sanitize     bool   `json:"sanitize,omitempty" jsonschema:"Strip NUL bytes, invalid UTF-8, and MySQL zero dates in transit."`
+	ToParquet    bool   `json:"to_parquet,omitempty" jsonschema:"Convert .jsonl/.jsonl.gz objects to Apache Parquet on the fly."`
+}
+
+type AIFixArgs struct {
+	Source      string `json:"source" jsonschema:"Sandbox database URI."`
+	UpSQL       string `json:"up_sql" jsonschema:"Forward migration SQL script to auto-repair and sandbox-verify."`
+	DownSQL     string `json:"down_sql,omitempty" jsonschema:"Optional rollback SQL script."`
+	Provider    string `json:"provider,omitempty" jsonschema:"Repair provider: heuristic (default) or gemini."`
+	Model       string `json:"model,omitempty" jsonschema:"Gemini model name when provider=gemini."`
+	MaxAttempts int    `json:"max_attempts,omitempty" jsonschema:"Maximum repair iterations (default 3)."`
+}
+
+type PipelineRunArgs struct {
+	SpecYAML       string `json:"spec_yaml" jsonschema:"Declarative YAML or JSON pipeline DAG specification."`
+	CheckpointFile string `json:"checkpoint_file,omitempty" jsonschema:"Optional durable resume checkpoint file."`
+	Resume         bool   `json:"resume,omitempty" jsonschema:"Resume from checkpoint."`
+	DryRun         bool   `json:"dry_run,omitempty" jsonschema:"Plan DAG without executing steps."`
 }
 
 // --- Public In-Process SDK Methods ---
@@ -517,5 +556,83 @@ func (c *Client) NoSQLConvert(ctx context.Context, args NoSQLConvertArgs) (nosql
 		SourceFormat:  nosql.SourceFormat(args.SourceFormat),
 		TargetMode:    nosql.TargetMode(args.TargetMode),
 		TargetDialect: td,
+	})
+}
+
+func (c *Client) GenerateDossier(ctx context.Context, args DossierArgs) (dossier.Dossier, error) {
+	if args.Source != "" {
+		if err := c.checkSource(args.Source); err != nil {
+			return dossier.Dossier{}, err
+		}
+	}
+	return dossier.Generate(ctx, dossier.Options{
+		Title:         args.Title,
+		SourceURI:     args.Source,
+		AppDir:        args.AppDir,
+		InfraDir:      args.InfraDir,
+		TargetDialect: args.TargetDialect,
+		OutDir:        args.OutDir,
+	})
+}
+
+func (c *Client) CloudCopy(ctx context.Context, args CloudCopyArgs) (cloudcp.Report, error) {
+	if !c.policy.AllowWrites {
+		return cloudcp.Report{}, fmt.Errorf("guardrail blocked: CloudCopy requires Policy.AllowWrites=true")
+	}
+	return cloudcp.Copy(ctx, cloudcp.Options{
+		FromURI:      args.From,
+		ToURI:        args.To,
+		FromEndpoint: args.FromEndpoint,
+		ToEndpoint:   args.ToEndpoint,
+		MaskPII:      args.MaskPII,
+		Sanitize:     args.Sanitize,
+		ToParquet:    args.ToParquet,
+	})
+}
+
+func (c *Client) AIFixMigration(ctx context.Context, args AIFixArgs) (aifix.Report, error) {
+	if !c.policy.AllowWrites {
+		return aifix.Report{}, fmt.Errorf("guardrail blocked: AIFixMigration requires Policy.AllowWrites=true")
+	}
+	if err := c.checkSource(args.Source); err != nil {
+		return aifix.Report{}, err
+	}
+	if err := c.checkTables(args.UpSQL + "\n" + args.DownSQL); err != nil {
+		return aifix.Report{}, err
+	}
+	h, err := conn.Open(ctx, args.Source, "", 4)
+	if err != nil {
+		return aifix.Report{}, err
+	}
+	defer h.Close()
+
+	var fixer aifix.Fixer = aifix.HeuristicFixer{}
+	if strings.EqualFold(args.Provider, "gemini") {
+		fixer = &aifix.GeminiFixer{Model: args.Model}
+	}
+	return aifix.Run(ctx, aifix.Options{
+		DB:          h.DB,
+		Engine:      h.Target.Engine,
+		Database:    h.Target.Database,
+		UpSQL:       args.UpSQL,
+		DownSQL:     args.DownSQL,
+		FailOnLocks: true,
+		MaxAttempts: args.MaxAttempts,
+		Fixer:       fixer,
+	})
+}
+
+func (c *Client) PipelineRun(ctx context.Context, args PipelineRunArgs) (pipeline.Report, error) {
+	if !c.policy.AllowWrites && !args.DryRun {
+		return pipeline.Report{}, fmt.Errorf("guardrail blocked: PipelineRun requires Policy.AllowWrites=true (or dry_run=true)")
+	}
+	spec, err := pipeline.ParseSpec([]byte(args.SpecYAML))
+	if err != nil {
+		return pipeline.Report{}, err
+	}
+	return pipeline.Run(ctx, spec, pipeline.RunOptions{
+		CheckpointFile: args.CheckpointFile,
+		Resume:         args.Resume,
+		DryRun:         args.DryRun,
 	})
 }

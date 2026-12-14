@@ -10,18 +10,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aBITnav/csql-data/internal/aifix"
 	"github.com/aBITnav/csql-data/internal/appscan"
 	"github.com/aBITnav/csql-data/internal/catalog"
+	"github.com/aBITnav/csql-data/internal/cloudcp"
 	"github.com/aBITnav/csql-data/internal/conn"
 	"github.com/aBITnav/csql-data/internal/convert"
+	"github.com/aBITnav/csql-data/internal/dossier"
+	"github.com/aBITnav/csql-data/internal/drdrill"
 	"github.com/aBITnav/csql-data/internal/evalmig"
 	"github.com/aBITnav/csql-data/internal/fuzzer"
 	"github.com/aBITnav/csql-data/internal/gcpops"
 	"github.com/aBITnav/csql-data/internal/impact"
+	"github.com/aBITnav/csql-data/internal/nosql"
 	"github.com/aBITnav/csql-data/internal/pii"
+	"github.com/aBITnav/csql-data/internal/pipeline"
 	"github.com/aBITnav/csql-data/internal/preflight"
+	"github.com/aBITnav/csql-data/internal/redisops"
 	"github.com/aBITnav/csql-data/internal/roles"
 	"github.com/aBITnav/csql-data/internal/sandbox"
+	"github.com/aBITnav/csql-data/internal/storage"
+	"github.com/aBITnav/csql-data/internal/subset"
 	"github.com/aBITnav/csql-data/internal/vector"
 	"github.com/aBITnav/csql-data/internal/verify"
 )
@@ -286,8 +295,53 @@ func listTools() []toolSpec {
 		},
 		{
 			Name:        "gcp_doctor",
-			Description: "Audit Terraform (.tf/.tfstate) and Cloud Run YAML manifests for plaintext Cloud SQL secrets, CMEK IAM traps, and VPC misconfigs.",
+			Description: "Audit Terraform (.tf/.tfstate) and Cloud Run YAML manifests across GCP Cloud SQL, AWS RDS & Azure SQL for secrets, CMEK IAM traps, and VPC misconfigs.",
 			InputSchema: map[string]any{"type": "object", "required": []string{"dir"}, "properties": map[string]any{"dir": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "fuzz_schema",
+			Description: "Inject deterministic adversarial boundary values (NULLs, UTF-8/CJK/RTL, leap days, INT edges) into a sandbox DB (requires --allow-writes).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "rows": map[string]any{"type": "integer"}}},
+		},
+		{
+			Name:        "dr_drill",
+			Description: "Execute an automated DR restore drill with SHA-256 tamper verification and RTO/RPO SLA compliance certificate.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"archive"}, "properties": map[string]any{"archive": map[string]any{"type": "string"}, "rto_sla_sec": map[string]any{"type": "number"}, "rpo_sla_min": map[string]any{"type": "number"}}},
+		},
+		{
+			Name:        "redis_audit",
+			Description: "Audit Redis/Valkey (Memorystore, ElastiCache, Azure Cache) for Big Keys, missing TTLs, and leaked PII/JWTs.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "pattern": map[string]any{"type": "string"}, "big_key_bytes": map[string]any{"type": "integer"}}},
+		},
+		{
+			Name:        "nosql_convert",
+			Description: "Convert MongoDB Extended JSON, AWS DynamoDB JSON, or NDJSON into PostgreSQL JSONB (+ GIN) or normalized DDL.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"payload", "table"}, "properties": map[string]any{"payload": map[string]any{"type": "string"}, "table": map[string]any{"type": "string"}, "format": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "subset_masked",
+			Description: "Extract an FK-consistent percentage slice with deterministic flat + JSONB PII anonymization to disk, gs://, s3://, or az://.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "out"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "out": map[string]any{"type": "string"}, "percent": map[string]any{"type": "number"}, "mask_pii": map[string]any{"type": "boolean"}}},
+		},
+		{
+			Name:        "generate_dossier",
+			Description: "Generate a unified Executive Migration Readiness & Compliance Dossier (HTML + JSON) combining preflight, assess, pii-scan, scan-app, cloud-doctor & impact-sim.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"title": map[string]any{"type": "string"}, "source": map[string]any{"type": "string"}, "app_dir": map[string]any{"type": "string"}, "infra_dir": map[string]any{"type": "string"}, "out_dir": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "cloud_cp",
+			Description: "Stream objects directly across s3://, gs://, az://, and local disk with SHA-256 verification, optional --mask-pii, --sanitize, or --to-parquet (requires --allow-writes).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"from", "to"}, "properties": map[string]any{"from": map[string]any{"type": "string"}, "to": map[string]any{"type": "string"}, "mask_pii": map[string]any{"type": "boolean"}, "sanitize": map[string]any{"type": "boolean"}, "to_parquet": map[string]any{"type": "boolean"}}},
+		},
+		{
+			Name:        "ai_fix_migration",
+			Description: "Auto-repair failing or lock-hazardous SQL migrations using Gemini or deterministic heuristics and verify them inside eval-migration sandbox (requires --allow-writes).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "up_sql"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "up_sql": map[string]any{"type": "string"}, "down_sql": map[string]any{"type": "string"}, "provider": map[string]any{"type": "string"}, "max_attempts": map[string]any{"type": "integer"}}},
+		},
+		{
+			Name:        "pipeline_run",
+			Description: "Execute a declarative YAML/JSON migration pipeline DAG with durable resume checkpoints and automatic sandbox rollback on failure (requires --allow-writes unless dry_run=true).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"spec_yaml"}, "properties": map[string]any{"spec_yaml": map[string]any{"type": "string"}, "dry_run": map[string]any{"type": "boolean"}, "resume": map[string]any{"type": "boolean"}, "checkpoint_file": map[string]any{"type": "string"}}},
 		},
 	}
 }
@@ -501,6 +555,105 @@ func (s *Server) callTool(ctx context.Context, pol Policy, name string, args map
 		}
 		defer h.Close()
 		return fuzzer.Run(ctx, fuzzer.Options{DB: h.DB, Engine: h.Target.Engine, Database: h.Target.Database, RowsPerTable: num("rows", 20)})
+
+	case "dr_drill":
+		rto := float64(num("rto_sla_sec", 300))
+		rpo := float64(num("rpo_sla_min", 1440))
+		return drdrill.Run(ctx, drdrill.Options{ArchiveURI: str("archive"), RTOSLASec: rto, RPOSLAMin: rpo})
+
+	case "redis_audit":
+		return redisops.Audit(ctx, str("source"), str("pattern"), 0, num("big_key_bytes", 10240))
+
+	case "nosql_convert":
+		return nosql.Import(ctx, strings.NewReader(str("payload")), nil, conn.EnginePostgres, nosql.ConvertOptions{
+			Table:        str("table"),
+			SourceFormat: nosql.SourceFormat(str("format")),
+			TargetMode:   nosql.TargetMode(str("mode")),
+		})
+
+	case "subset_masked":
+		if !pol.AllowWrites {
+			return nil, fmt.Errorf("guardrail blocked: subset_masked writes a bundle and requires `--allow-writes`")
+		}
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		st, err := storage.Open(ctx, str("out"), str("endpoint"))
+		if err != nil {
+			return nil, err
+		}
+		defer st.Close()
+		pct := float64(num("percent", 10))
+		return subset.Run(ctx, subset.Options{SourceDB: h.DB, Engine: h.Target.Engine, Database: h.Target.Database, Store: st, Percent: pct, MaskPII: true, Sanitize: true})
+
+	case "generate_dossier":
+		return dossier.Generate(ctx, dossier.Options{
+			Title:         str("title"),
+			SourceURI:     str("source"),
+			AppDir:        str("app_dir"),
+			InfraDir:      str("infra_dir"),
+			TargetDialect: str("target_dialect"),
+			OutDir:        str("out_dir"),
+		})
+
+	case "cloud_cp":
+		if !pol.AllowWrites {
+			return nil, fmt.Errorf("guardrail blocked: cloud_cp writes objects and requires `--allow-writes`")
+		}
+		maskPII, _ := args["mask_pii"].(bool)
+		sanitize, _ := args["sanitize"].(bool)
+		toParquet, _ := args["to_parquet"].(bool)
+		return cloudcp.Copy(ctx, cloudcp.Options{
+			FromURI:      str("from"),
+			ToURI:        str("to"),
+			FromEndpoint: str("from_endpoint"),
+			ToEndpoint:   str("to_endpoint"),
+			MaskPII:      maskPII,
+			Sanitize:     sanitize,
+			ToParquet:    toParquet,
+		})
+
+	case "ai_fix_migration":
+		if !pol.AllowWrites {
+			return nil, fmt.Errorf("guardrail blocked: ai_fix_migration executes migrations and requires `--allow-writes`")
+		}
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		var fixer aifix.Fixer = aifix.HeuristicFixer{}
+		if strings.EqualFold(str("provider"), "gemini") {
+			fixer = &aifix.GeminiFixer{Model: str("model")}
+		}
+		return aifix.Run(ctx, aifix.Options{
+			DB:          h.DB,
+			Engine:      h.Target.Engine,
+			Database:    h.Target.Database,
+			UpSQL:       str("up_sql"),
+			DownSQL:     str("down_sql"),
+			FailOnLocks: true,
+			MaxAttempts: num("max_attempts", 3),
+			Fixer:       fixer,
+		})
+
+	case "pipeline_run":
+		dryRun, _ := args["dry_run"].(bool)
+		resume, _ := args["resume"].(bool)
+		if !pol.AllowWrites && !dryRun {
+			return nil, fmt.Errorf("guardrail blocked: pipeline_run requires `--allow-writes` (or dry_run=true)")
+		}
+		spec, err := pipeline.ParseSpec([]byte(str("spec_yaml")))
+		if err != nil {
+			return nil, err
+		}
+		return pipeline.Run(ctx, spec, pipeline.RunOptions{
+			CheckpointFile: str("checkpoint_file"),
+			Resume:         resume,
+			DryRun:         dryRun,
+		})
 
 	default:
 		return nil, fmt.Errorf("unknown MCP tool %q", name)

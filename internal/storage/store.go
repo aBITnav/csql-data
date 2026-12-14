@@ -38,6 +38,20 @@ func ParseGCSURI(raw string) (string, string, bool) {
 	return bucket, prefix, bucket != ""
 }
 
+// IsRemoteURI returns true if raw points to a cloud object store (gs://, s3://, az://, azblob://).
+func IsRemoteURI(raw string) bool {
+	if _, _, ok := ParseGCSURI(raw); ok {
+		return true
+	}
+	if _, _, ok := ParseS3URI(raw); ok {
+		return true
+	}
+	if _, _, _, ok := ParseAzureURI(raw); ok {
+		return true
+	}
+	return false
+}
+
 // Open returns a GCSStore (`gs://`), S3Store (`s3://`), AzureBlobStore (`az://` / `azblob://`), or LocalStore.
 func Open(ctx context.Context, baseURI string, customEndpoint string) (Store, error) {
 	if bucket, prefix, isGCS := ParseGCSURI(baseURI); isGCS {

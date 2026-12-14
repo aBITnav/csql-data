@@ -46,11 +46,11 @@ class TestPythonADKToolset(unittest.TestCase):
         )
 
         async def _run():
-            # 1. Dynamic RBAC: full write-enabled session gets 13 tools; read-only session gets 11
+            # 1. Dynamic RBAC: full write-enabled session gets 22 tools (parity with Go ADK!); read-only gets 15
             all_tools = await toolset.get_tools(_FakeReadonlyContext({"allow_writes": True}))
             ro_tools = await toolset.get_tools(_FakeReadonlyContext({"csql_read_only": True}))
-            self.assertEqual(len(all_tools), 13)
-            self.assertEqual(len(ro_tools), 11)
+            self.assertEqual(len(all_tools), 22)
+            self.assertEqual(len(ro_tools), 15)
 
             # 2. Confused-deputy block on unauthorized target
             with self.assertRaises(PermissionError):

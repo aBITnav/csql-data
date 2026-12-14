@@ -1,8 +1,11 @@
 package csqldata
 
 import (
+	"github.com/aBITnav/csql-data/internal/aifix"
 	"github.com/aBITnav/csql-data/internal/appscan"
+	"github.com/aBITnav/csql-data/internal/cloudcp"
 	"github.com/aBITnav/csql-data/internal/convert"
+	"github.com/aBITnav/csql-data/internal/dossier"
 	"github.com/aBITnav/csql-data/internal/drdrill"
 	"github.com/aBITnav/csql-data/internal/evalmig"
 	"github.com/aBITnav/csql-data/internal/fuzzer"
@@ -11,6 +14,7 @@ import (
 	"github.com/aBITnav/csql-data/internal/mcp"
 	"github.com/aBITnav/csql-data/internal/nosql"
 	"github.com/aBITnav/csql-data/internal/pii"
+	"github.com/aBITnav/csql-data/internal/pipeline"
 	"github.com/aBITnav/csql-data/internal/preflight"
 	"github.com/aBITnav/csql-data/internal/redisops"
 	"github.com/aBITnav/csql-data/internal/roles"
@@ -39,4 +43,8 @@ type (
 	DRDrillCertificate  = drdrill.Certificate
 	RedisAuditReport    = redisops.AuditReport
 	NoSQLConvertReport  = nosql.ConvertReport
+	DossierReport       = dossier.Dossier
+	CloudCopyReport     = cloudcp.Report
+	AIFixReport         = aifix.Report
+	PipelineReport      = pipeline.Report
 )

@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>csql-data v1.0 — Multi-TB Cloud SQL Data Engine, GCS/Parquet &amp; MySQL/SQL Server → PG Platform</title>
+  <title>csql-data v5.0 — Multi-Cloud Data Engine, Go/Python Google ADK SDK &amp; Agentic Migration Platform</title>
+  <meta name="description" content="Single-binary zero-CGO Go multi-cloud data engine (43 CLI commands + Go &amp; Python Google ADK SDKs + 23-tool MCP) for GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey &amp; NoSQL." />
   <style>
     :root {
       --bg: #070b14; --card: rgba(17, 25, 45, 0.72); --border: rgba(148, 163, 184, 0.16);
@@ -11,7 +12,7 @@
       --code: rgba(6, 11, 22, 0.92);
     }
     [data-theme="light"] {
-      --bg: #f4f7fc; --card: rgba(255, 255, 255, 0.85); --border: rgba(15, 23, 42, 0.12);
+      --bg: #f4f7fc; --card: rgba(255, 255, 255, 0.88); --border: rgba(15, 23, 42, 0.12);
       --text: #0f172a; --muted: #475569; --accent: #0284c7; --accent2: #4f46e5; --ok: #059669; --warn: #d97706;
       --code: #0f172a;
     }
@@ -24,13 +25,13 @@
         var(--bg);
       color: var(--text); line-height: 1.6;
     }
-    .wrap { max-width: 1140px; margin: 0 auto; padding: 26px 20px 80px; }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 26px 20px 80px; }
     nav {
-      display: flex; justify-content: space-between; align-items: center;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
       padding: 14px 20px; border-radius: 16px; background: var(--card);
       backdrop-filter: blur(18px); border: 1px solid var(--border); margin-bottom: 36px;
     }
-    .brand { font-weight: 800; font-size: 1.15rem; display: flex; align-items: center; gap: 10px; }
+    .brand { font-weight: 800; font-size: 1.15rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .pill { font-size: 0.75rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
     .btn {
       display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px;
@@ -41,8 +42,8 @@
     .hero { text-align: center; padding: 12px 10px 30px; }
     .hero h1 { font-size: clamp(2rem, 4.2vw, 3.25rem); font-weight: 850; letter-spacing: -0.03em; line-height: 1.14; margin-bottom: 14px; }
     .grad { background: linear-gradient(135deg, var(--accent), var(--accent2), var(--ok)); -webkit-background-clip: text; color: transparent; }
-    .hero p { max-width: 820px; margin: 0 auto 24px; color: var(--muted); font-size: 1.06rem; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 34px; }
+    .hero p { max-width: 860px; margin: 0 auto 24px; color: var(--muted); font-size: 1.06rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 14px; margin-bottom: 34px; }
     .stat-val { font-size: 1.65rem; font-weight: 850; color: var(--accent); }
     .stat-lbl { font-size: 0.84rem; color: var(--muted); }
     .video-card {
@@ -52,10 +53,11 @@
     }
     video { width: 100%; border-radius: 14px; display: block; background: #050811; }
     .video-caption { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 0.88rem; color: var(--muted); flex-wrap: wrap; gap: 8px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 40px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; margin-bottom: 40px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; backdrop-filter: blur(16px); }
     .card h3 { font-size: 1.05rem; margin-bottom: 8px; }
     .card p { font-size: 0.9rem; color: var(--muted); }
+    .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(129,140,248,0.16); color: var(--accent2); margin-bottom: 8px; }
     h2 { font-size: 1.5rem; margin: 38px 0 14px; letter-spacing: -0.02em; }
     .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .tab { padding: 7px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted); font-weight: 600; font-size: 0.85rem; cursor: pointer; }
@@ -73,7 +75,7 @@
 <body>
   <div class="wrap">
     <nav>
-      <div class="brand">csql-data <span class="pill">v1.0.0 · 16 Commands · GB → Multi-TB</span></div>
+      <div class="brand">csql-data <span class="pill">v5.0.0 · 43 Commands · Go/Python ADK · Multi-Cloud</span></div>
       <div style="display:flex;gap:10px;">
         <button class="btn" id="themeBtn" type="button">Toggle Theme</button>
         <a class="btn btn-primary" href="https://github.com/aBITnav/csql-data" target="_blank" rel="noopener">GitHub Repo</a>
@@ -81,15 +83,15 @@
     </nav>
 
     <section class="hero">
-      <h1>From 10 MB CI Fixtures to <span class="grad">Multi-TB PostgreSQL Migrations</span> in One Binary</h1>
-      <p>Single-binary Go data engine for Cloud SQL PostgreSQL, AlloyDB &amp; Cloud Spanner PG — unifying deep MySQL/SQL Server key &amp; PL/pgSQL routine conversion, GCS/Parquet streaming, CDC delta sync, deep SHA-256 repair, FK-safe PII subsetting, shadow query replay, and traffic-shaped load testing.</p>
+      <h1>Multi-Cloud Data Engine &amp; <span class="grad">Agentic Google ADK Platform</span> in One Binary</h1>
+      <p>Single-binary zero-CGO Go platform + importable <strong>Go &amp; Python Google ADK SDKs</strong> for GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey &amp; NoSQL — unifying declarative DAG pipelines, sandbox-verified AI migration auto-repair, streaming multi-cloud copy, executive readiness dossiers, continuous dual-write drift monitoring, and an embedded Web Console.</p>
     </section>
 
     <section class="stats">
-      <div class="card"><div class="stat-val">16</div><div class="stat-lbl">Production CLI Commands</div></div>
-      <div class="card"><div class="stat-val">4 Engines</div><div class="stat-lbl">Postgres · MySQL · SQL Server · SQLite</div></div>
-      <div class="card"><div class="stat-val">3 Targets</div><div class="stat-lbl">Cloud SQL PG · AlloyDB · Spanner PG</div></div>
-      <div class="card"><div class="stat-val">No Caps</div><div class="stat-lbl">GB to Multi-TB Streaming + GCS Resume</div></div>
+      <div class="card"><div class="stat-val">43</div><div class="stat-lbl">Production CLI Commands</div></div>
+      <div class="card"><div class="stat-val">22 ADK / 23 MCP</div><div class="stat-lbl">Go &amp; Python ADK + DLP MCP Tools</div></div>
+      <div class="card"><div class="stat-val">3 Clouds</div><div class="stat-lbl">GCP · AWS (S3/RDS) · Azure (Blob/SQL)</div></div>
+      <div class="card"><div class="stat-val">7 Engines</div><div class="stat-lbl">PG · MySQL · MSSQL · Oracle · Redis · NoSQL · SQLite</div></div>
     </section>
 
     <section class="video-card">
@@ -98,100 +100,140 @@
         Your browser does not support HTML5 video. <a href="./csql-data-explainer.mp4">Download the explainer video (MP4)</a>.
       </video>
       <div class="video-caption">
-        <span><strong>Narrated Explainer Video (720p H.264 + AAC):</strong> Why <code>csql-data</code> exists, who uses it, and how every v1.0.0 workflow works end-to-end.</span>
+        <span><strong>Narrated Explainer Video (720p H.264 + AAC):</strong> Why <code>csql-data</code> exists, multi-TB architecture, and end-to-end migration &amp; agentic workflows.</span>
         <a class="btn" href="./csql-data-explainer.mp4" download>Download MP4</a>
       </div>
     </section>
 
-    <h2>Core v1.0.0 Capabilities</h2>
+    <h2>What's New in v5.0.0 — Full Lifecycle &amp; Native ADK</h2>
     <section class="grid">
       <div class="card">
-        <h3>Key, Index, Routine &amp; Cloud Dialect Conversion</h3>
-        <p>Auto-aligns child FK types on promoted unsigned PKs, preserves SQL Server <code>UNIQUE NULLS NOT DISTINCT</code>, <code>INCLUDE</code> &amp; filtered indexes, transpiles T-SQL/MySQL stored procs to PL/pgSQL, and supports <code>--target-dialect postgres|alloydb|spanner-pg</code>.</p>
+        <span class="tag">v5.0.0 · DAG Orchestration</span>
+        <h3><code>pipeline</code> — Declarative YAML/JSON DAG + Rollback</h3>
+        <p>Compose multi-step migrations (<code>snapshot → preflight → pii_scan → subset → dr_drill → cp</code>) with Kahn topological ordering, durable <code>--resume</code> checkpoints, and automatic <code>sandbox.Restore</code> rollback on failure.</p>
       </div>
       <div class="card">
-        <h3>Native PG COPY, UUID Sharding &amp; GCS Bundles</h3>
-        <p>Uses <code>pgx.CopyFrom</code> (5–10× faster bulk loads), integer PK + UUID hex-prefix + composite-PK sharding, 16 MiB resumable GCS chunks (<code>gs://</code>), and per-shard SHA-256 checksums with <code>--resume</code>.</p>
+        <span class="tag">v5.0.0 · Self-Healing SQL</span>
+        <h3><code>ai-fix</code> — Sandbox-Verified Migration Auto-Repair</h3>
+        <p>Automatically repairs PostgreSQL lock hazards (<code>CONCURRENTLY</code>, <code>DEFAULT</code>, <code>lock_timeout</code>), dialect idioms, and incomplete <code>down.sql</code> via Gemini (with 429 backoff) or zero-cost offline heuristics — accepting fixes ONLY when proven by <code>eval-migration</code>.</p>
       </div>
       <div class="card">
-        <h3>CDC Delta Sync, Deep Repair &amp; Shadow Replay</h3>
-        <p>Keep targets caught up via <code>sync</code>, pinpoint &amp; auto-heal drifted rows via <code>verify --deep --repair</code>, and shadow-replay captured MySQL/T-SQL query logs via <code>replay</code> to catch SQL/p99 regressions pre-cutover.</p>
+        <span class="tag">v5.0.0 · Streaming Cloud Mesh</span>
+        <h3><code>cp</code> — Bounded-RAM S3 ↔ GCS ↔ Azure Copier</h3>
+        <p>Stream multi-GB exports across <code>s3://</code> (Multipart), <code>gs://</code> (16 MiB resumable), and <code>az://</code> (Put Block) with SHA-256 verification and in-transit <code>--mask-pii</code>, <code>--sanitize</code>, and <code>--to-parquet</code> transforms.</p>
       </div>
       <div class="card">
-        <h3>FK-Consistent PII Subsetting &amp; Parquet</h3>
-        <p>Slice 5% of a 1 TB production DB with zero dangling FKs and deterministic PII anonymization (<code>subset --mask-pii</code>), or stream native <strong>Apache Parquet</strong> to GCS for BigQuery, DuckDB, and Spark.</p>
+        <span class="tag">v5.0.0 · Executive Compliance</span>
+        <h3><code>report</code> — Unified Readiness &amp; Compliance Dossier</h3>
+        <p>Combines <code>preflight</code> + <code>assess</code> + <code>pii-scan</code> + <code>scan-app</code> + <code>cloud-doctor</code> + <code>impact-sim</code> into one weighted 0–100 score and standalone HTML + JSON executive report.</p>
       </div>
       <div class="card">
-        <h3>Dummy Presets &amp; Traffic-Shaped Load Tests</h3>
-        <p>Bootstrap <code>ecommerce</code>, <code>fintech</code>, <code>saas</code>, or <code>iot</code> schemas with <code>dummy --size 50GB --tps 30000</code> and benchmark <code>steady</code>, <code>ramp</code>, <code>burst</code>, <code>soak</code>, or <code>contention</code> workloads with p99 telemetry.</p>
+        <span class="tag">v5.0.0 · Continuous Dual-Write</span>
+        <h3><code>drift-watch</code> — Live Drift Monitor &amp; Self-Heal</h3>
+        <p>Polls deep PK SHA-256 verification across live source &amp; target DBs, exposes Prometheus <code>/metrics</code>, posts JSON webhook alerts on divergence, and heals drift automatically with <code>--auto-repair</code>.</p>
       </div>
       <div class="card">
-        <h3>Real SQLite E2E &amp; Zero External Runtime</h3>
-        <p>Zero Python, JVM, or Common Lisp dependencies. Embeds pure-Go SQLite so developers and AI agents can test migrations, subsetting, Parquet exports, and replay locally in 2 seconds.</p>
+        <span class="tag">v5.0.0 · Embedded Console</span>
+        <h3><code>ui</code> — Zero-Dependency Web Control Console</h3>
+        <p>Launch a local Material/Glass UI (<code>csql-data ui</code>) for interactive WAL/cost simulation, live FK schema introspection, PII heatmaps, Multi-Cloud IaC Doctor, and 1-click Sandbox Snapshot/Diff/Rollback.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Go &amp; Python ADK SDK</span>
+        <h3>Import Directly — Zero CLI Subprocesses</h3>
+        <p>Import <code>github.com/aBITnav/csql-data/pkg/adk</code> (native <code>google.golang.org/adk</code> <code>tool.Toolset</code> + HITL) or Python <code>csql_data_adk</code> (<code>google-adk</code> <code>BaseToolset</code>) with Confused-Deputy firewall &amp; inline DLP scrubbing.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Multi-Cloud &amp; Polyglot</span>
+        <h3>Redis/Valkey, NoSQL, Oracle &amp; Iceberg Lakehouse</h3>
+        <p>Audit/migrate Memorystore/ElastiCache/Azure Redis, convert MongoDB/DynamoDB JSON → PG <code>JSONB + GIN</code>, connect live <code>oracle://</code>, and export Hive-partitioned Parquet + Iceberg v2 + BigLake DDL.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Agentic Safety</span>
+        <h3>Sandbox Rollback, Adversarial Fuzzer &amp; A2A</h3>
+        <p>Take named DB snapshots with DDL+row rollback, fuzz schemas with Unicode/NULL/INT edges, run SOC2 DR restore drills, and serve async Google Agent2Agent (<code>serve-a2a</code>) tasks.</p>
       </div>
     </section>
 
-    <h2>Interactive Workflows</h2>
+    <h2>Interactive Workflows (CLI + Go ADK + Python ADK)</h2>
     <div class="tabs" id="tabs">
-      <button class="tab active" data-tab="convert">1. Convert (PG/AlloyDB/Spanner)</button>
-      <button class="tab" data-tab="gcs">2. Multi-TB GCS + CDC + Repair</button>
-      <button class="tab" data-tab="subset">3. PII Subset &amp; Parquet</button>
-      <button class="tab" data-tab="replay">4. Shadow Replay &amp; Burst Load</button>
+      <button class="tab active" data-tab="adk">1. Go &amp; Python Google ADK</button>
+      <button class="tab" data-tab="pipeline">2. Pipeline DAG + AI-Fix</button>
+      <button class="tab" data-tab="multicloud">3. Multi-Cloud CP + Report</button>
+      <button class="tab" data-tab="drift">4. Drift-Watch + Web UI</button>
+      <button class="tab" data-tab="convert">5. Convert + Redis + NoSQL</button>
     </div>
     <pre><button class="copy" id="copyBtn" type="button">Copy</button><code id="code"></code></pre>
 
-    <h2>Who Can Use <code>csql-data</code>? (7 Real-World Personas)</h2>
+    <h2>Who Uses <code>csql-data</code>? (7 Real-World Personas)</h2>
     <section class="grid">
-      <div class="card"><span class="persona-tag">Enterprise Modernization</span><h3>SQL Server → PG License-Exit Teams</h3><p>Replace costly SQL Server cores with Cloud SQL PG, AlloyDB, or Spanner PG using 0–100 readiness scoring, PL/pgSQL routine transpilation, and shadow replay.</p></div>
-      <div class="card"><span class="persona-tag">High-Growth Startups</span><h3>MySQL → PostgreSQL Porting</h3><p>Move 500 GB–10 TB off MySQL cleanly with auto-aligned unsigned FKs, zero-date &amp; NUL-byte sanitization, GCS sharding, and CDC sync.</p></div>
-      <div class="card"><span class="persona-tag">SRE &amp; Perf Engineering</span><h3>Pre-Launch Capacity Benchmarks</h3><p>Seed 50 GB skewed dummy datasets and run flash-sale <code>--profile burst</code> tests to validate Cloud SQL tiers, IOPS, and read replicas.</p></div>
-      <div class="card"><span class="persona-tag">Platform &amp; DevEx</span><h3>Zero-PII Staging Hydration</h3><p>Extract 5% referentially-intact prod slices with deterministic PII anonymization into GCS to hydrate ephemeral dev/PR branches.</p></div>
-      <div class="card"><span class="persona-tag">Data &amp; Lakehouse</span><h3>Cloud SQL ↔ BigQuery / DuckDB</h3><p>Stream native Apache Parquet or engine-independent <code>csdp/v1</code> archives directly to <code>gs://</code> without managing Spark/Dataflow.</p></div>
-      <div class="card"><span class="persona-tag">AI Agents &amp; CI/QA</span><h3>Deterministic Local &amp; Agent Fixtures</h3><p>Spin up seeded SQLite DBs in 2 seconds, verify migrations with <code>--agent</code> JSON envelopes, and gate CI on query compatibility &amp; p99 latency.</p></div>
+      <div class="card"><span class="persona-tag">AI &amp; Agentic Platform Teams</span><h3>Google ADK &amp; MCP Database Agents</h3><p>Attach 22 policy-governed, DLP-scrubbed tools directly to Gemini/ADK agents with dynamic read/write RBAC, HITL confirmation, and 1-call sandbox rollback.</p></div>
+      <div class="card"><span class="persona-tag">Enterprise Modernization</span><h3>Oracle / SQL Server / MySQL → PG</h3><p>Generate one executive HTML migration dossier, transpile routines to PL/pgSQL, auto-fix lock-hazardous migrations, and monitor dual-write cutover drift.</p></div>
+      <div class="card"><span class="persona-tag">Multi-Cloud SRE &amp; FinOps</span><h3>GCP + AWS + Azure Operations</h3><p>Stream exports directly from <code>s3://</code> to <code>gs://</code> or <code>az://</code> with PII masking &amp; Parquet conversion, audit multi-cloud Terraform, and certify DR RTO/RPO SLAs.</p></div>
+      <div class="card"><span class="persona-tag">Platform &amp; DevEx</span><h3>PR Preview Branches &amp; Safe Staging</h3><p>Extract 5% FK-intact anonymized prod slices and hydrate ephemeral PR branches on shared Cloud SQL or local SQLite in seconds.</p></div>
+      <div class="card"><span class="persona-tag">Data &amp; AI Engineering</span><h3>Lakehouse Iceberg &amp; pgvector RAG</h3><p>Export right-sized Hive-partitioned Parquet + Iceberg v2 + BigLake DDL, benchmark pgvector/ScaNN Recall@K, and run incremental SHA-256 Gemini embeddings.</p></div>
+      <div class="card"><span class="persona-tag">Cache &amp; NoSQL Teams</span><h3>Redis/Valkey &amp; DocumentDB → PG</h3><p>Audit Redis big keys/TTLs/PII, migrate Memorystore ↔ ElastiCache, and convert MongoDB/DynamoDB S3 exports into indexed PostgreSQL <code>JSONB</code>.</p></div>
     </section>
 
     <h2>Key &amp; Edge-Case Conversion Matrix</h2>
     <table>
       <thead>
-        <tr><th>Source Pattern</th><th>PostgreSQL Translation</th><th>Why It Matters</th></tr>
+        <tr><th>Source Pattern</th><th>PostgreSQL / Cloud SQL Translation</th><th>Why It Matters</th></tr>
       </thead>
       <tbody>
         <tr><td>MySQL <code>INT UNSIGNED</code> PK + <code>INT</code> child FK</td><td>Both auto-aligned to <code>BIGINT</code> + <code>CHECK (&gt;=0)</code></td><td>Prevents PG FK incompatible-type errors</td></tr>
+        <tr><td>Oracle <code>NUMBER</code> / <code>VARCHAR2</code> / <code>SYS_GUID()</code></td><td><code>NUMERIC</code> / <code>VARCHAR</code> / <code>gen_random_uuid()</code></td><td>Clean Oracle → Cloud SQL PG / AlloyDB conversion</td></tr>
         <tr><td>SQL Server <code>UNIQUE</code> on nullable column</td><td><code>UNIQUE ... NULLS NOT DISTINCT</code> (PG 15+)</td><td>Preserves strict single-NULL uniqueness</td></tr>
         <tr><td>SQL Server <code>INCLUDE (b) WHERE (x=0)</code></td><td>Native PG <code>INCLUDE (b) WHERE (x = 0)</code></td><td>Keeps covering &amp; partial index plans intact</td></tr>
-        <tr><td>T-SQL / MySQL Stored Procedures</td><td>PL/pgSQL (<code>DECLARE</code>, <code>EXCEPTION</code>, <code>RAISE</code>)</td><td>Accelerates routine migration in <code>05_routines.sql</code></td></tr>
-        <tr><td>Target AlloyDB / Cloud Spanner PG</td><td>Columnar engine hints / <code>bit_reversed_positive</code></td><td>Prevents hot-spotting &amp; speeds analytical queries</td></tr>
-        <tr><td>Long MySQL/MSSQL names (&gt;63 bytes)</td><td>Deterministic <code>&lt;prefix&gt;_&lt;sha256_8&gt;</code></td><td>Prevents silent PG 63-byte truncation collisions</td></tr>
+        <tr><td>MongoDB Extended JSON / DynamoDB JSON</td><td><code>JSONB</code> + <code>GIN (doc jsonb_path_ops)</code> or normalized</td><td>Direct NoSQL → PostgreSQL consolidation</td></tr>
+        <tr><td>Unsafe DDL (<code>ADD NOT NULL</code> / non-concurrent index)</td><td>Auto-repaired via <code>ai-fix</code> + verified in sandbox</td><td>Eliminates production <code>AccessExclusiveLock</code> outages</td></tr>
       </tbody>
     </table>
 
-    <footer>MIT Licensed · <a href="https://github.com/aBITnav/csql-data">aBITnav/csql-data</a> · Companion to <a href="https://github.com/aBITnav/csql">aBITnav/csql</a></footer>
+    <footer>MIT Licensed · <a href="https://github.com/aBITnav/csql-data">aBITnav/csql-data</a> · Companion to <a href="https://github.com/aBITnav/csql">aBITnav/csql</a> · Built by <a href="https://github.com/aBITnav">Abhinav Jha</a></footer>
   </div>
 
   <script>
     const snippets = {
-      convert: `# Convert SQL Server tables, indexes, views & stored procedures to AlloyDB or Cloud Spanner PG
-csql-data assess  --source-engine sqlserver --from-file erp_mssql.sql
-csql-data convert --source-engine sqlserver --from-file erp_mssql.sql \\
-  --target-dialect alloydb --convert-routines --out-dir ./pg-migration`,
-      gcs: `# 1. Pack multi-TB MySQL to GCS using lock-free PK/UUID shards
-csql-data pack   --source "mysql://reader:pw@10.0.1.20:3306/prod" --out gs://mig-bkt/prod --shard-rows 250000 --rate 100MB/s
+      adk: `// Go Google ADK (google.golang.org/adk) — zero CLI subprocesses, 22 typed tools:
+import (
+    csqladk "github.com/aBITnav/csql-data/pkg/adk"
+    "github.com/aBITnav/csql-data/pkg/csqldata"
+)
+client := csqldata.New(csqldata.Config{
+    Policy: csqldata.Policy{AllowedSources: []string{"cloudsql://proj:us-central1:pg/app"}, DLPScrubResponses: true, AllowWrites: true},
+})
+ts, _ := csqladk.NewToolset(csqladk.Config{Client: client, RequireConfirmationForWrites: true})
+dbaAgent, _ := csqladk.NewDBAAgent(csqladk.AgentConfig{Model: geminiModel, Toolset: ts})
 
-# 2. Unpack via PG COPY fast-path + catch up live deltas + deep SHA-256 repair
-csql-data unpack --from gs://mig-bkt/prod --target "cloudsql://postgres:pw@proj:us-central1:pg/prod?engine=postgres" --resume
-csql-data sync   --source "mysql://..." --target "cloudsql://..." --watermark-col updated_at --continuous
-csql-data verify --source "mysql://..." --target "cloudsql://..." --deep --repair`,
-      subset: `# Extract a 5% referentially-intact prod slice with deterministic PII anonymization to GCS
-csql-data subset --source "postgres://prod-ro:pw@10.0.0.5:5432/app" --percent 5 --mask-pii --out gs://staging-seeds/app-5pct
+# Python Google ADK (google-adk):
+from csql_data_adk import CsqlDataToolset, create_cloudsql_agent
+ts = CsqlDataToolset(allowed_sources=["cloudsql://proj:us-central1:pg/app"], dlp_scrub=True, allow_writes=False)
+agent = create_cloudsql_agent(model="gemini-2.5-flash", toolset=ts)`,
+      pipeline: `# 1. Validate, plan & execute a declarative YAML migration DAG with --resume & auto-rollback
+csql-data pipeline validate -f migration.yaml
+csql-data pipeline plan     -f migration.yaml
+csql-data pipeline run      -f migration.yaml --checkpoint .mig.ckpt.json --resume
 
-# Export native Apache Parquet files straight to GCS for BigQuery / DuckDB / Spark
-csql-data export --source "postgres://prod-ro:pw@10.0.0.5:5432/app" --format parquet --out-dir gs://lakehouse/app/`,
-      replay: `# Shadow-replay captured MySQL/T-SQL queries against PostgreSQL to catch regressions pre-cutover
-csql-data replay --log-file ./captured_queries.jsonl --source-engine sqlserver --target "postgres://..." --read-only
+# 2. Auto-repair lock-hazardous or failing migrations & verify byte-for-byte reversibility
+csql-data ai-fix --source sqlite://sandbox.db --up up.sql --down down.sql \\
+  --provider gemini --write-up up.fixed.sql --write-down down.fixed.sql`,
+      multicloud: `# 1. Stream S3 -> GCS (or Azure Blob) with bounded-RAM multipart, PII masking & Parquet conversion
+csql-data cp --from s3://aws-exports/prod --to gs://gcp-lakehouse/prod \\
+  --mask-pii --sanitize --to-parquet
 
-# Seed 50GB dummy data & run a flash-sale burst load test
-csql-data dummy --preset ecommerce --size 50GB --tps 30000 --skew 1.2 --target "cloudsql://app@proj:us-central1:pg/app?iam=true"
-csql-data load  --target "cloudsql://app@proj:us-central1:pg/app?iam=true" --profile burst --tps 2500 --duration 5m`
+# 2. Generate a single Executive Migration Readiness & Compliance Dossier (HTML + JSON)
+csql-data report --source "mysql://reader:pw@10.0.1.20:3306/prod" \\
+  --app-dir ./services/billing --infra-dir ./terraform --out-dir ./exec-dossier`,
+      drift: `# 1. Continuous dual-write drift monitor with Prometheus /metrics, webhook alerts & --auto-repair
+csql-data drift-watch --source "mysql://prod/app" --target "cloudsql://proj:us-central1:pg/app" \\
+  --poll 10s --metrics-addr 127.0.0.1:9095 --webhook https://hooks.slack.com/... --auto-repair
+
+# 2. Launch the embedded Material/Glass Web Control Console (FK schema, PII heatmap, 1-click rollback)
+csql-data ui --addr 127.0.0.1:8080 --source sqlite://staging.db`,
+      convert: `# Oracle / SQL Server / MySQL -> AlloyDB / Cloud SQL PG + Redis Audit + DynamoDB -> PG JSONB
+csql-data convert     --source-engine oracle --from-file hr_ora.sql --target-dialect alloydb --out-dir ./pg-ddl
+csql-data redis audit --source "rediss://memorystore-host:6379/0" --big-key-bytes 10240
+csql-data nosql       --from s3://ddb-exports/orders.json.gz --table orders --mode jsonb --target "cloudsql://..."`
     };
     const code = document.getElementById('code');
     const setTab = k => {
@@ -204,10 +246,15 @@ csql-data load  --target "cloudsql://app@proj:us-central1:pg/app?iam=true" --pro
       copyBtn.textContent = 'Copied!';
       setTimeout(() => copyBtn.textContent = 'Copy', 1200);
     });
+    const savedTheme = localStorage.getItem('csql-theme');
+    const sysLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.dataset.theme = savedTheme || (sysLight ? 'light' : 'dark');
     document.getElementById('themeBtn').addEventListener('click', () => {
-      document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      localStorage.setItem('csql-theme', next);
     });
-    setTab('convert');
+    setTab('adk');
   </script>
 </body>
 </html>

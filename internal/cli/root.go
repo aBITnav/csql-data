@@ -75,8 +75,14 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "csql-data",
 		Short: "Enterprise Cloud SQL Data Engine: Load-Test Seeder, PII Subsetter, AI Vector & MySQL/MSSQL/Oracle -> PostgreSQL Migrator",
-		Long: `csql-data is a single-binary multi-cloud Go data engineering & agentic DB toolkit for GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey & NoSQL (37 commands):
+		Long: `csql-data is a single-binary multi-cloud Go data engineering & agentic DB toolkit for GCP Cloud SQL, AWS RDS/S3, Azure SQL/Blob, Oracle, Redis/Valkey & NoSQL (43 commands):
 
+  • csql-data pipeline      Declarative YAML/JSON DAG orchestrator (validate|plan|run) w/ --resume & automatic sandbox rollback
+  • csql-data ai-fix        Sandbox-verified AI (Gemini) & offline heuristic SQL migration auto-repair loop
+  • csql-data cp            Direct streaming multi-cloud copy (s3:// <-> gs:// <-> az://) w/ SHA-256, --mask-pii, --sanitize & --to-parquet
+  • csql-data report        Unified Executive Migration Readiness & Compliance Dossier (standalone HTML + JSON)
+  • csql-data drift-watch   Continuous dual-write drift monitor w/ Prometheus /metrics, JSON webhook alerts & --auto-repair
+  • csql-data ui            Zero-dependency embedded Material/Glass Web Control Console (FK schema, PII heatmap, 1-click rollback)
   • csql-data redis         Redis/Valkey suite (Memorystore, ElastiCache, Azure Cache): load, big-key/PII audit, migrate, archive & SQL cache-warm
   • csql-data nosql         Convert & import MongoDB / AWS DocumentDB / AWS DynamoDB / Firestore JSON -> PG JSONB (+ GIN) or normalized tables
   • csql-data sandbox       Pre-action DB snapshots, token-efficient diffs & one-call rollbacks for AI agents
@@ -111,7 +117,7 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
   • csql-data load          Sustained OLTP load generator (--profile steady|ramp|burst|soak|contention) w/ p99 latency
   • csql-data export        Streaming parallel export (csv/jsonl/sql/parquet + gzip) to local disk or gs:// GCS
   • csql-data import        High-speed parallel import (csv/jsonl/parquet + gzip) from local disk or gs:// GCS
-  • csql-data mcp           Policy-governed, DLP-scrubbed MCP JSON-RPC 2.0 stdio server (14 tools) for AI agents
+  • csql-data mcp           Policy-governed, DLP-scrubbed MCP JSON-RPC 2.0 stdio server (23 tools) for AI agents
   • csql-data tools         Detect complementary OSS tools (pgloader, mydumper, gcloud) & emit tuned pgloader configs`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -131,6 +137,12 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	pf.BoolVar(&app.AgentMode, "agent", false, "Emit compact single-line JSON envelopes optimized for AI coding agents")
 
 	root.AddCommand(
+		newPipelineCmd(app),
+		newAIFixCmd(app),
+		newCloudCPCmd(app),
+		newReportCmd(app),
+		newDriftWatchCmd(app),
+		newUICmd(app),
 		newRedisCmd(app),
 		newNoSQLCmd(app),
 		newSandboxCmd(app),

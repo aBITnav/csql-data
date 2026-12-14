@@ -126,8 +126,8 @@ func newDummyCmd(app *App) *cobra.Command {
 				if fErr != nil {
 					return fErr
 				}
-				if _, _, isGCS := storage.ParseGCSURI(toDir); isGCS {
-					// Write locally then stream cleanly to GCS store
+				if storage.IsRemoteURI(toDir) {
+					// Stream cleanly to GCS / S3 / Azure Blob store
 					st, sErr := storage.Open(ctx, toDir, "")
 					if sErr != nil {
 						return sErr
@@ -266,7 +266,8 @@ func newPackCmd(app *App) *cobra.Command {
 	f.IntVar(&concurrency, "concurrency", 8, "Parallel keyset-range shard workers")
 	f.Float64Var(&maxTPS, "max-tps", 0, "Throttle reads to max rows/sec")
 	f.StringVar(&rateStr, "rate", "", "Throttle reads to max byte rate (e.g. 50MB/s)")
-	f.StringVar(&gcsEndpoint, "gcs-endpoint", "", "Optional custom GCS endpoint (for offline fake-GCS testing)")
+	f.StringVar(&gcsEndpoint, "gcs-endpoint", "", "Optional custom GCS/S3/Azure endpoint (for offline emulator testing)")
+	f.StringVar(&gcsEndpoint, "endpoint", "", "Alias for --gcs-endpoint (supports gs://, s3://, az://)")
 	_ = cmd.MarkFlagRequired("source")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd
@@ -351,7 +352,8 @@ func newUnpackCmd(app *App) *cobra.Command {
 	f.BoolVar(&skipDDL, "skip-ddl", false, "Skip automatic DDL creation")
 	f.StringVar(&checkpoint, "checkpoint", ".csql-data-unpack.ckpt.json", "Per-shard checkpoint file for 1TB+ --resume")
 	f.BoolVar(&resume, "resume", false, "Skip shards already completed in --checkpoint")
-	f.StringVar(&gcsEndpoint, "gcs-endpoint", "", "Optional custom GCS endpoint")
+	f.StringVar(&gcsEndpoint, "gcs-endpoint", "", "Optional custom GCS/S3/Azure endpoint")
+	f.StringVar(&gcsEndpoint, "endpoint", "", "Alias for --gcs-endpoint (supports gs://, s3://, az://)")
 	_ = cmd.MarkFlagRequired("from")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd

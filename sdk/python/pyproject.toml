@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "csql-data-adk"
-version = "4.1.0"
+version = "5.0.0"
 description = "Importable Python SDK & Google ADK (Agent Development Kit) Toolset for csql-data — multi-cloud Cloud SQL/AWS/Azure/Oracle/Redis/NoSQL data engineering with Confused-Deputy firewall & inline DLP."
 readme = "README.md"
 license = { text = "MIT" }

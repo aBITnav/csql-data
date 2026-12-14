@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"path"
 	"strings"
 	"syscall"
 
@@ -226,21 +229,52 @@ func newNoSQLCmd(app *App) *cobra.Command {
 		promoteRaw    string
 		maskPII       bool
 		ddlOut        string
+		endpoint      string
 	)
 	cmd := &cobra.Command{
 		Use:   "nosql",
-		Short: "Convert & import MongoDB / AWS DocumentDB / AWS DynamoDB / Firestore JSON -> PostgreSQL JSONB (+ GIN) or normalized tables",
+		Short: "Convert & import MongoDB / AWS DocumentDB / AWS DynamoDB / Firestore JSON (local, gs://, s3://, az:// + .gz) -> PostgreSQL JSONB (+ GIN) or normalized tables",
 		Example: `  csql-data nosql --from ./mongo_orders.json --table orders --mode jsonb --ddl-out ./orders_pg.sql
-  csql-data nosql --from ./dynamo_export.jsonl --table items --mode normalized --mask-pii --target sqlite://app.db`,
+  csql-data nosql --from s3://aws-dynamodb-exports/items/data.json.gz --table items --mask-pii --target cloudsql://...`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
-			f, err := os.Open(inPath)
-			if err != nil {
-				return err
+			var rawReader io.ReadCloser
+			if strings.HasPrefix(inPath, "gs://") || strings.HasPrefix(inPath, "s3://") || strings.HasPrefix(inPath, "az://") || strings.HasPrefix(inPath, "azblob://") {
+				idx := strings.LastIndexByte(inPath, '/')
+				if idx < 6 {
+					return fmt.Errorf("invalid cloud object URI %q (expected scheme://bucket/path/file)", inPath)
+				}
+				baseURI := inPath[:idx]
+				fileName := path.Base(inPath)
+				st, err := storage.Open(ctx, baseURI, endpoint)
+				if err != nil {
+					return err
+				}
+				defer st.Close()
+				rawReader, err = st.OpenReader(ctx, fileName)
+				if err != nil {
+					return err
+				}
+			} else {
+				var err error
+				rawReader, err = os.Open(inPath)
+				if err != nil {
+					return err
+				}
 			}
-			defer f.Close()
+			defer rawReader.Close()
+
+			var docReader io.Reader = rawReader
+			if strings.HasSuffix(strings.ToLower(inPath), ".gz") {
+				gz, err := gzip.NewReader(rawReader)
+				if err != nil {
+					return fmt.Errorf("opening gzip stream %s: %w", inPath, err)
+				}
+				defer gz.Close()
+				docReader = gz
+			}
 
 			td, err := convert.ParseTargetDialect(targetDialect)
 			if err != nil {
@@ -269,12 +303,12 @@ func newNoSQLCmd(app *App) *cobra.Command {
 					return err
 				}
 				defer h.Close()
-				rep, err = nosql.Import(ctx, f, h.DB, h.Target.Engine, opts)
+				rep, err = nosql.Import(ctx, docReader, h.DB, h.Target.Engine, opts)
 				if err != nil {
 					return err
 				}
 			} else {
-				rep, err = nosql.Import(ctx, f, nil, conn.EnginePostgres, opts)
+				rep, err = nosql.Import(ctx, docReader, nil, conn.EnginePostgres, opts)
 				if err != nil {
 					return err
 				}
@@ -306,6 +340,7 @@ func newNoSQLCmd(app *App) *cobra.Command {
 	f.StringVar(&promoteRaw, "promote-cols", "", "Comma-separated top-level fields promoted to indexed columns in jsonb mode")
 	f.BoolVar(&maskPII, "mask-pii", false, "Recursively mask nested PII fields during import")
 	f.StringVar(&ddlOut, "ddl-out", "", "Optional output path for generated PostgreSQL DDL")
+	f.StringVar(&endpoint, "endpoint", "", "Optional custom S3/GCS/Azure endpoint for cloud --from URIs")
 	_ = cmd.MarkFlagRequired("from")
 	return cmd
 }
