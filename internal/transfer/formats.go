@@ -23,9 +23,10 @@ import (
 type Format string
 
 const (
-	FormatCSV   Format = "csv"
-	FormatJSONL Format = "jsonl"
-	FormatSQL   Format = "sql"
+	FormatCSV     Format = "csv"
+	FormatJSONL   Format = "jsonl"
+	FormatSQL     Format = "sql"
+	FormatParquet Format = "parquet"
 )
 
 // ParseFormat validates an export/import format string.
@@ -37,8 +38,10 @@ func ParseFormat(raw string) (Format, error) {
 		return FormatJSONL, nil
 	case FormatSQL:
 		return FormatSQL, nil
+	case FormatParquet, "pq":
+		return FormatParquet, nil
 	default:
-		return "", fmt.Errorf("unsupported format %q (supported: csv, jsonl, sql)", raw)
+		return "", fmt.Errorf("unsupported format %q (supported: csv, jsonl, sql, parquet)", raw)
 	}
 }
 

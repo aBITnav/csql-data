@@ -16,6 +16,17 @@ type DatabaseSchema struct {
 	Database string      `json:"database,omitempty"`
 	Tables   []Table     `json:"tables"`
 	Views    []View      `json:"views,omitempty"`
+	Routines []Routine   `json:"routines,omitempty"`
+}
+
+// Routine represents a stored procedure or user-defined function.
+type Routine struct {
+	Schema     string `json:"schema"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"` // PROCEDURE, FUNCTION
+	Params     string `json:"params,omitempty"`
+	ReturnType string `json:"returnType,omitempty"`
+	Body       string `json:"body"`
 }
 
 // Table represents a relational table with columns, keys, indexes, and constraints.

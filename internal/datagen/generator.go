@@ -440,6 +440,7 @@ type LoadTestOptions struct {
 	Concurrency int
 	TargetTPS   float64
 	ReadRatio   float64 // 0.0..1.0 (remainder is write ratio)
+	Profile     LoadProfile
 	Op          LoadOpFunc
 }
 
@@ -477,6 +478,22 @@ func RunLoadTest(ctx context.Context, opts LoadTestOptions) (LoadTestReport, err
 
 	throttle := NewThrottle(opts.TargetTPS, 0)
 	start := time.Now()
+	if opts.Profile != "" && opts.Profile != ProfileSteady && opts.TargetTPS > 0 && throttle.rowLimiter != nil {
+		go func() {
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					p := time.Since(start).Seconds() / opts.Duration.Seconds()
+					tps := TPSAtProgress(opts.Profile, opts.TargetTPS, p)
+					throttle.rowLimiter.SetLimit(rate.Limit(tps))
+				}
+			}
+		}()
+	}
 
 	var totalOps, readOps, writeOps, errOps atomic.Int64
 	var latMu sync.Mutex

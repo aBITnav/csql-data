@@ -13,6 +13,7 @@ var (
 	reCreateTable  = regexp.MustCompile(`(?is)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)\s*\(`)
 	reCreateIndex  = regexp.MustCompile(`(?is)\bCREATE\s+(UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX\s+([^\s]+)\s+ON\s+([^\s(]+)\s*\(([^)]+)\)(?:\s+INCLUDE\s*\(([^)]+)\))?(?:\s+WHERE\s+(.+))?`)
 	reCreateView   = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?VIEW\s+([^\s]+)\s+AS\s+(.+)`)
+	reCreateProc   = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?(PROCEDURE|PROC|FUNCTION)\s+([^\s(]+)\s*(?:\(([^)]*)\)|([^A-Z]*?))?\s*(?:RETURNS\s+([^\s]+)\s*)?(?:AS\s+)?(BEGIN\b.+)$`)
 	reIdentity     = regexp.MustCompile(`(?i)\bIDENTITY\s*(?:\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\))?`)
 	reGeneratedCol = regexp.MustCompile(`(?is)\bGENERATED\s+ALWAYS\s+AS\s*\((.+)\)\s*(STORED|VIRTUAL)?`)
 	reDefault      = regexp.MustCompile(`(?i)\bDEFAULT\s+(\((?:[^()]+|\([^()]*\))*\)|'[^']*'|b'[01]+'|[^\s,]+)`)
@@ -86,6 +87,28 @@ func ParseDDL(sqlText string, engine conn.Engine) (DatabaseSchema, error) {
 			continue
 		}
 
+		// CREATE PROCEDURE / FUNCTION
+		if m := reCreateProc.FindStringSubmatch(s); m != nil {
+			kind := strings.ToUpper(m[1])
+			if kind == "PROC" {
+				kind = "PROCEDURE"
+			}
+			sch, rName := splitSchemaTable(m[2], engine)
+			params := strings.TrimSpace(m[3])
+			if params == "" {
+				params = strings.TrimSpace(m[4])
+			}
+			ds.Routines = append(ds.Routines, Routine{
+				Schema:     sch,
+				Name:       rName,
+				Kind:       kind,
+				Params:     params,
+				ReturnType: strings.TrimSpace(m[5]),
+				Body:       strings.TrimSpace(m[6]),
+			})
+			continue
+		}
+
 		// CREATE VIEW
 		if m := reCreateView.FindStringSubmatch(s); m != nil {
 			sch, vName := splitSchemaTable(m[1], engine)
@@ -97,8 +120,8 @@ func ParseDDL(sqlText string, engine conn.Engine) (DatabaseSchema, error) {
 		}
 	}
 
-	if len(ds.Tables) == 0 && len(ds.Views) == 0 {
-		return ds, fmt.Errorf("no CREATE TABLE or CREATE VIEW statements found in %s DDL", engine)
+	if len(ds.Tables) == 0 && len(ds.Views) == 0 && len(ds.Routines) == 0 {
+		return ds, fmt.Errorf("no CREATE TABLE, VIEW, or PROCEDURE statements found in %s DDL", engine)
 	}
 	return ds, nil
 }
@@ -291,10 +314,20 @@ func ParseEnumValues(rawType string) []string {
 }
 
 func splitDDLStatements(sqlText string, engine conn.Engine) []string {
-	// For SQL Server, also split on standalone `GO` batch lines.
+	// For SQL Server scripts separated by standalone `GO` batches, each batch is already an atomic DDL unit
+	// (preserving internal semicolons inside CREATE PROCEDURE ... BEGIN ... END).
 	if engine == conn.EngineSQLServer {
 		reGO := regexp.MustCompile(`(?im)^\s*GO\s*$`)
-		sqlText = reGO.ReplaceAllString(sqlText, ";\n")
+		if reGO.MatchString(sqlText) {
+			rawBatches := reGO.Split(sqlText, -1)
+			var out []string
+			for _, b := range rawBatches {
+				if s := strings.TrimSpace(b); s != "" {
+					out = append(out, s)
+				}
+			}
+			return out
+		}
 	}
 
 	var stmts []string

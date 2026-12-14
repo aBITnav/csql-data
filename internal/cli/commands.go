@@ -13,8 +13,10 @@ import (
 	"github.com/aBITnav/csql-data/internal/conn"
 	"github.com/aBITnav/csql-data/internal/convert"
 	"github.com/aBITnav/csql-data/internal/datagen"
+	"github.com/aBITnav/csql-data/internal/parquetio"
 	"github.com/aBITnav/csql-data/internal/storage"
 	"github.com/aBITnav/csql-data/internal/transfer"
+	"github.com/aBITnav/csql-data/internal/verify"
 	"github.com/spf13/cobra"
 )
 
@@ -45,18 +47,20 @@ func newConvertCmd(app *App) *cobra.Command {
 	var (
 		fromFile       string
 		sourceURI      string
-		sourceEngine   string
-		outDir         string
-		targetSchema   string
-		preserveCase   bool
-		preserveDBO    bool
-		tinyInt1Bool   bool
-		jsonAsJSONB    bool
-		enumNative     bool
-		concurrentIdxs bool
-		mssqlUniqNull  bool
-		bin16UUID      bool
-		ciText         bool
+		sourceEngine    string
+		outDir          string
+		targetDialect   string
+		targetSchema    string
+		preserveCase    bool
+		preserveDBO     bool
+		tinyInt1Bool    bool
+		jsonAsJSONB     bool
+		enumNative      bool
+		concurrentIdxs  bool
+		mssqlUniqNull   bool
+		bin16UUID       bool
+		ciText          bool
+		convertRoutines bool
 	)
 
 	cmd := &cobra.Command{
@@ -70,7 +74,12 @@ func newConvertCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dialect, err := convert.ParseTargetDialect(targetDialect)
+			if err != nil {
+				return err
+			}
 			opts := convert.Options{
+				TargetDialect:           dialect,
 				TargetSchema:            targetSchema,
 				PreserveSourceCase:      preserveCase,
 				PreserveDBOSchema:       preserveDBO,
@@ -82,6 +91,7 @@ func newConvertCmd(app *App) *cobra.Command {
 				PreserveMSSQLUniqueNull: mssqlUniqNull,
 				Binary16AsUUID:          bin16UUID,
 				CaseInsensitiveText:     ciText,
+				ConvertRoutines:         convertRoutines,
 			}
 			res := convert.ToPostgres(ds, opts)
 
@@ -101,6 +111,7 @@ func newConvertCmd(app *App) *cobra.Command {
 					"postDataSql":  res.PostDataSQL,
 					"sequencesSql": res.SequencesSQL,
 					"viewsSql":     res.ViewsSQL,
+					"routinesSql":  res.RoutinesSQL,
 				})
 			}
 
@@ -131,7 +142,8 @@ func newConvertCmd(app *App) *cobra.Command {
 	f.StringVar(&fromFile, "from-file", "", "Offline source SQL dump file (mysqldump --no-data or SQL Server DDL script)")
 	f.StringVar(&sourceURI, "source", "", "Live source DB URI (mysql://, sqlserver://, or cloudsql://...)")
 	f.StringVar(&sourceEngine, "source-engine", "mysql", "Source engine: mysql or sqlserver")
-	f.StringVarP(&outDir, "out-dir", "o", "", "Directory to write 01_pre_data.sql, 02_post_data.sql, 03_sequences.sql, 04_views.sql & assessment reports")
+	f.StringVarP(&outDir, "out-dir", "o", "", "Directory to write 01_pre_data.sql..05_routines.sql & assessment reports")
+	f.StringVar(&targetDialect, "target-dialect", "postgres", "Target dialect: postgres (Cloud SQL PG), alloydb, spanner-pg")
 	f.StringVar(&targetSchema, "target-schema", "public", "Target PostgreSQL schema")
 	f.BoolVar(&preserveCase, "preserve-case", false, "Preserve original MixedCase identifiers instead of idiomatic PG snake_case")
 	f.BoolVar(&preserveDBO, "preserve-dbo", false, "Keep SQL Server `dbo` schema instead of mapping to --target-schema")
@@ -142,6 +154,7 @@ func newConvertCmd(app *App) *cobra.Command {
 	f.BoolVar(&mssqlUniqNull, "preserve-mssql-unique-nulls", true, "Emit PG 15+ UNIQUE NULLS NOT DISTINCT for SQL Server unique constraints")
 	f.BoolVar(&bin16UUID, "binary16-as-uuid", false, "Convert MySQL BINARY(16) columns to PostgreSQL UUID")
 	f.BoolVar(&ciText, "ci-text", false, "Map varchar/text columns to PostgreSQL CITEXT for case-insensitive collation parity")
+	f.BoolVar(&convertRoutines, "convert-routines", true, "Transpile MySQL/T-SQL stored procedures & functions into PL/pgSQL (05_routines.sql)")
 	return cmd
 }
 
@@ -275,11 +288,14 @@ func newVerifyCmd(app *App) *cobra.Command {
 		sourceURI    string
 		targetURI    string
 		sourceEngine string
+		targetEngine string
 		targetSchema string
+		deepMode     bool
+		repairMode   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "verify",
-		Short: "Verify exact row-count parity between source MySQL/SQL Server and target PostgreSQL",
+		Short: "Verify exact row-count parity OR --deep SHA-256 row-hash diffing (with optional --repair auto-heal)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			srcH, err := conn.Open(ctx, sourceURI, sourceEngine, 4)
@@ -287,7 +303,7 @@ func newVerifyCmd(app *App) *cobra.Command {
 				return err
 			}
 			defer srcH.Close()
-			tgtH, err := conn.Open(ctx, targetURI, "postgres", 4)
+			tgtH, err := conn.Open(ctx, targetURI, targetEngine, 4)
 			if err != nil {
 				return err
 			}
@@ -299,6 +315,43 @@ func newVerifyCmd(app *App) *cobra.Command {
 			}
 			opts := convert.DefaultOptions()
 			opts.TargetSchema = targetSchema
+
+			if deepMode || repairMode {
+				dRep, err := verify.RunDeep(ctx, verify.DeepOptions{
+					SourceDB:    srcH.DB,
+					SourceEng:   srcH.Target.Engine,
+					TargetDB:    tgtH.DB,
+					TargetEng:   tgtH.Target.Engine,
+					Tables:      ds.Tables,
+					ConvertOpts: opts,
+					Repair:      repairMode,
+				})
+				if err != nil {
+					return err
+				}
+				if app.JSONOutput {
+					if err := app.EmitJSON("verify", dRep); err != nil {
+						return err
+					}
+					if !dRep.AllMatched {
+						return &ExitError{Code: 2}
+					}
+					return nil
+				}
+				for _, tr := range dRep.Tables {
+					tag := "PASS"
+					if !tr.Matched {
+						tag = "FAIL"
+					}
+					fmt.Fprintf(app.Stdout, "  [%s] %s -> %s: src=%d tgt=%d missing=%d mismatched=%d extra=%d repaired=%d\n",
+						tag, tr.SourceTable, tr.TargetTable, tr.SourceRows, tr.TargetRows,
+						len(tr.MissingInTarget), len(tr.MismatchedKeys), len(tr.ExtraInTarget), tr.RepairedRows)
+				}
+				if !dRep.AllMatched {
+					return &ExitError{Code: 2, Err: fmt.Errorf("deep row-hash verification found drift")}
+				}
+				return nil
+			}
 
 			results, err := transfer.VerifyRowCounts(ctx, srcH.DB, srcH.Target.Engine, tgtH.DB, ds.Tables, opts)
 			if err != nil {
@@ -333,10 +386,13 @@ func newVerifyCmd(app *App) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&sourceURI, "source", "", "Source MySQL/SQL Server URI")
-	f.StringVar(&targetURI, "target", "", "Target PostgreSQL URI")
+	f.StringVar(&sourceURI, "source", "", "Source database URI")
+	f.StringVar(&targetURI, "target", "", "Target database URI")
 	f.StringVar(&sourceEngine, "source-engine", "", "Optional source engine hint")
+	f.StringVar(&targetEngine, "target-engine", "", "Optional target engine hint")
 	f.StringVar(&targetSchema, "target-schema", "public", "Target PostgreSQL schema")
+	f.BoolVar(&deepMode, "deep", false, "Run row-by-row SHA-256 content hash comparison by Primary Key")
+	f.BoolVar(&repairMode, "repair", false, "Automatically upsert missing/drifted rows from source into target")
 	_ = cmd.MarkFlagRequired("source")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd
@@ -517,14 +573,19 @@ func newLoadCmd(app *App) *cobra.Command {
 		tps         float64
 		concurrency int
 		readRatio   float64
+		profileStr  string
 	)
 	cmd := &cobra.Command{
 		Use:   "load",
-		Short: "Run a sustained throughput OLTP load test (--tps, --duration, --read-ratio) with p50/p95/p99 latency",
+		Short: "Run a sustained throughput OLTP load test (--profile steady|ramp|burst|soak|contention) with p50/p95/p99 latency",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
+			prof, err := datagen.ParseLoadProfile(profileStr)
+			if err != nil {
+				return err
+			}
 			h, err := conn.Open(ctx, targetURI, engineRaw, concurrency+4)
 			if err != nil {
 				return err
@@ -544,6 +605,7 @@ func newLoadCmd(app *App) *cobra.Command {
 				Concurrency: concurrency,
 				TargetTPS:   tps,
 				ReadRatio:   readRatio,
+				Profile:     prof,
 				Op: func(opCtx context.Context, _ int, isWrite bool) error {
 					if isWrite {
 						_, err := h.DB.ExecContext(opCtx, "SELECT 1")
@@ -573,6 +635,7 @@ func newLoadCmd(app *App) *cobra.Command {
 	f.Float64Var(&tps, "tps", 500, "Target throughput in operations/sec (0 = unlimited)")
 	f.IntVar(&concurrency, "concurrency", 16, "Concurrent worker goroutines")
 	f.Float64Var(&readRatio, "read-ratio", 0.7, "Fraction of read operations (0.0..1.0; remainder are writes)")
+	f.StringVar(&profileStr, "profile", "steady", "Traffic shape profile: steady, ramp, burst, soak, contention")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd
 }
@@ -621,6 +684,38 @@ func newExportCmd(app *App) *cobra.Command {
 			cp, err := transfer.LoadOrInitCheckpoint(checkpoint, "export", resume)
 			if err != nil {
 				return err
+			}
+
+			if fmtKind == transfer.FormatParquet {
+				st, sErr := storage.Open(ctx, outDir, "")
+				if sErr != nil {
+					return sErr
+				}
+				defer st.Close()
+				pw := parquetio.NewParquetBatchWriter(ctx, st)
+				rep, err := transfer.ExportToWriter(ctx, transfer.ExportOptions{
+					DB:         h.DB,
+					Engine:     h.Target.Engine,
+					Tables:     selected,
+					Format:     fmtKind,
+					BatchSize:  batchSize,
+					MaxTPS:     maxTPS,
+					MaxRate:    rateBytes,
+					Where:      whereFlag,
+					Checkpoint: cp,
+				}, pw)
+				if cErr := pw.Close(); cErr != nil && err == nil {
+					err = cErr
+				}
+				if err != nil {
+					return err
+				}
+				if app.JSONOutput {
+					return app.EmitJSON("export", rep)
+				}
+				fmt.Fprintf(app.Stdout, "Parquet export complete -> %s: %d tables (%d skipped), %d rows in %.2fs\n",
+					outDir, rep.TablesProcessed, rep.TablesSkipped, rep.TotalRows, rep.DurationSec)
+				return nil
 			}
 
 			if _, _, isGCS := storage.ParseGCSURI(outDir); isGCS {
@@ -687,8 +782,8 @@ func newExportCmd(app *App) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&sourceURI, "source", "", "Source database URI")
 	f.StringVar(&engineRaw, "engine", "", "Optional engine hint")
-	f.StringVarP(&outDir, "out-dir", "o", "./export", "Output directory")
-	f.StringVar(&formatStr, "format", "csv", "Export format: csv, jsonl, sql")
+	f.StringVarP(&outDir, "out-dir", "o", "./export", "Output directory or GCS URI (gs://bucket/prefix)")
+	f.StringVar(&formatStr, "format", "csv", "Export format: csv, jsonl, sql, parquet")
 	f.BoolVar(&compress, "compress", false, "Gzip-compress exported files")
 	f.StringSliceVar(&tablesFlag, "tables", nil, "Optional list of specific table names to export")
 	f.StringVar(&whereFlag, "where", "", "Optional SQL WHERE clause filter")
@@ -745,6 +840,17 @@ func newImportCmd(app *App) *cobra.Command {
 			throttle := datagen.NewThrottle(maxTPS, rateBytes)
 			start := time.Now()
 
+			importBatch := func(cols []string, rows [][]any) error {
+				if err := throttle.Wait(ctx, len(rows), len(rows)*128); err != nil {
+					return err
+				}
+				tbl := catalog.Table{Schema: schemaStr, Name: tableName, Columns: make([]catalog.Column, len(cols))}
+				for i, c := range cols {
+					tbl.Columns[i] = catalog.Column{Name: c}
+				}
+				return writer.WriteBatch(ctx, tbl, rows)
+			}
+
 			var totalRows int64
 			if bucket, objPath, isGCS := storage.ParseGCSURI(filePath); isGCS {
 				st, sErr := storage.NewGCSStore(ctx, bucket, "", "")
@@ -757,27 +863,20 @@ func newImportCmd(app *App) *cobra.Command {
 					return rErr
 				}
 				defer rc.Close()
-				totalRows, err = transfer.ReadRowsFromReader(rc, strings.HasSuffix(strings.ToLower(objPath), ".gz"), fmtKind, batchSize, func(cols []string, rows [][]any) error {
-					if err := throttle.Wait(ctx, len(rows), len(rows)*128); err != nil {
-						return err
-					}
-					tbl := catalog.Table{Schema: schemaStr, Name: tableName, Columns: make([]catalog.Column, len(cols))}
-					for i, c := range cols {
-						tbl.Columns[i] = catalog.Column{Name: c}
-					}
-					return writer.WriteBatch(ctx, tbl, rows)
-				})
+				if fmtKind == transfer.FormatParquet {
+					totalRows, err = parquetio.ReadParquetRows(rc, batchSize, importBatch)
+				} else {
+					totalRows, err = transfer.ReadRowsFromReader(rc, strings.HasSuffix(strings.ToLower(objPath), ".gz"), fmtKind, batchSize, importBatch)
+				}
+			} else if fmtKind == transfer.FormatParquet {
+				f, oErr := os.Open(filePath)
+				if oErr != nil {
+					return oErr
+				}
+				defer f.Close()
+				totalRows, err = parquetio.ReadParquetRows(f, batchSize, importBatch)
 			} else {
-				totalRows, err = transfer.ReadRowsFromFile(filePath, fmtKind, batchSize, func(cols []string, rows [][]any) error {
-					if err := throttle.Wait(ctx, len(rows), len(rows)*128); err != nil {
-						return err
-					}
-					tbl := catalog.Table{Schema: schemaStr, Name: tableName, Columns: make([]catalog.Column, len(cols))}
-					for i, c := range cols {
-						tbl.Columns[i] = catalog.Column{Name: c}
-					}
-					return writer.WriteBatch(ctx, tbl, rows)
-				})
+				totalRows, err = transfer.ReadRowsFromFile(filePath, fmtKind, batchSize, importBatch)
 			}
 			if err != nil {
 				return err
@@ -807,7 +906,7 @@ func newImportCmd(app *App) *cobra.Command {
 	f.StringVarP(&filePath, "file", "f", "", "Input CSV or JSONL file (supports .gz)")
 	f.StringVar(&tableName, "table", "", "Target table name")
 	f.StringVar(&schemaStr, "schema", "public", "Target schema name")
-	f.StringVar(&formatStr, "format", "csv", "Input format: csv or jsonl")
+	f.StringVar(&formatStr, "format", "csv", "Input format: csv, jsonl, parquet")
 	f.IntVar(&batchSize, "batch-size", 2000, "Rows per transactional batch")
 	f.Float64Var(&maxTPS, "max-tps", 0, "Throttle import to max rows/sec")
 	f.StringVar(&rateStr, "rate", "", "Throttle import to max byte rate (e.g. 50MB/s)")

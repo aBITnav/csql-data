@@ -50,8 +50,32 @@ type Assessment struct {
 	Findings         []Finding   `json:"findings,omitempty"`
 }
 
+// TargetDialect selects target PostgreSQL-compatible Google Cloud engine adaptations.
+type TargetDialect string
+
+const (
+	DialectPostgres  TargetDialect = "postgres"   // Cloud SQL for PostgreSQL / standard PG 15+
+	DialectAlloyDB   TargetDialect = "alloydb"    // AlloyDB for PostgreSQL (adds columnar engine hints)
+	DialectSpannerPG TargetDialect = "spanner-pg" // Cloud Spanner PostgreSQL interface (bit-reversed sequences, no triggers/NOT VALID)
+)
+
+// ParseTargetDialect validates a target dialect flag.
+func ParseTargetDialect(raw string) (TargetDialect, error) {
+	switch TargetDialect(strings.ToLower(strings.TrimSpace(raw))) {
+	case "", DialectPostgres, "cloudsql", "pg":
+		return DialectPostgres, nil
+	case DialectAlloyDB:
+		return DialectAlloyDB, nil
+	case DialectSpannerPG, "spanner":
+		return DialectSpannerPG, nil
+	default:
+		return "", fmt.Errorf("unsupported --target-dialect %q (supported: postgres, alloydb, spanner-pg)", raw)
+	}
+}
+
 // Options configures MySQL / SQL Server / SQLite -> PostgreSQL DDL & data conversion.
 type Options struct {
+	TargetDialect           TargetDialect
 	TargetSchema            string // defaults to "public"
 	PreserveSourceCase      bool   // if false, normalizes identifiers to idiomatic PG snake_case/lowercase
 	PreserveDBOSchema       bool   // if false, maps SQL Server `dbo` -> TargetSchema ("public")
@@ -63,17 +87,20 @@ type Options struct {
 	PreserveMSSQLUniqueNull bool   // emit PG15+ UNIQUE NULLS NOT DISTINCT for SQL Server unique constraints
 	Binary16AsUUID          bool   // MySQL BINARY(16) -> UUID (common Hibernate/UUID storage pattern)
 	CaseInsensitiveText     bool   // map string columns to CITEXT for MySQL/MSSQL CI collation parity
+	ConvertRoutines         bool   // transpile stored procedures/functions to PL/pgSQL (05_routines.sql)
 }
 
 // DefaultOptions returns production-recommended PostgreSQL target settings.
 func DefaultOptions() Options {
 	return Options{
+		TargetDialect:           DialectPostgres,
 		TargetSchema:            "public",
 		TinyInt1AsBool:          true,
 		JSONAsJSONB:             true,
 		EnumAsNativeType:        true,
 		FKNotValid:              true,
 		PreserveMSSQLUniqueNull: true,
+		ConvertRoutines:         true,
 	}
 }
 
@@ -84,6 +111,7 @@ type Result struct {
 	PostDataSQL  string     `json:"postDataSql"`
 	SequencesSQL string     `json:"sequencesSql"`
 	ViewsSQL     string     `json:"viewsSql,omitempty"`
+	RoutinesSQL  string     `json:"routinesSql,omitempty"`
 }
 
 // WriteArtifacts writes structured migration SQL files and JSON/Markdown assessment reports to outDir.
@@ -114,6 +142,9 @@ func (r Result) WriteArtifacts(outDir string) ([]string, error) {
 		return nil, err
 	}
 	if err := writeOne("04_views.sql", r.ViewsSQL); err != nil {
+		return nil, err
+	}
+	if err := writeOne("05_routines.sql", r.RoutinesSQL); err != nil {
 		return nil, err
 	}
 
