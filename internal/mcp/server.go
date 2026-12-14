@@ -8,25 +8,34 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aBITnav/csql-data/internal/appscan"
 	"github.com/aBITnav/csql-data/internal/catalog"
 	"github.com/aBITnav/csql-data/internal/conn"
 	"github.com/aBITnav/csql-data/internal/convert"
+	"github.com/aBITnav/csql-data/internal/evalmig"
+	"github.com/aBITnav/csql-data/internal/fuzzer"
+	"github.com/aBITnav/csql-data/internal/gcpops"
 	"github.com/aBITnav/csql-data/internal/impact"
 	"github.com/aBITnav/csql-data/internal/pii"
 	"github.com/aBITnav/csql-data/internal/preflight"
 	"github.com/aBITnav/csql-data/internal/roles"
+	"github.com/aBITnav/csql-data/internal/sandbox"
 	"github.com/aBITnav/csql-data/internal/vector"
 	"github.com/aBITnav/csql-data/internal/verify"
 )
 
-// Server implements a read-safe, guardrailed Model Context Protocol (MCP) JSON-RPC 2.0 server
+// Server implements a policy-governed, DLP-scrubbed Model Context Protocol (MCP) JSON-RPC 2.0 server
 // over stdio so AI coding agents (Claude Code, Cursor, Antigravity) can safely run csql-data workflows.
 type Server struct {
-	AllowWrites bool // default false: blocks destructive repairs or write mutations unless explicitly opted in
+	AllowWrites bool // shortcut synced into Policy.AllowWrites
+	Policy      Policy
+	AuditOut    io.Writer // optional Cloud Logging JSON audit stream
 	In          io.Reader
 	Out         io.Writer
+
+	auditor *auditLogger
 }
 
 type rpcRequest struct {
@@ -54,6 +63,20 @@ type toolSpec struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+func (s *Server) effectivePolicy() Policy {
+	p := s.Policy
+	if p.AgentID == "" {
+		p.AgentID = "csql-data-mcp-agent"
+	}
+	if p.DLPSalt == "" {
+		p.DLPSalt = "csql-mcp-dlp-v3"
+	}
+	if s.AllowWrites {
+		p.AllowWrites = true
+	}
+	return p
+}
+
 // Serve runs the stdio JSON-RPC 2.0 loop until EOF or context cancellation.
 func (s *Server) Serve(ctx context.Context) error {
 	if s.In == nil {
@@ -61,6 +84,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	if s.Out == nil {
 		s.Out = os.Stdout
+	}
+	if s.AuditOut != nil && s.auditor == nil {
+		s.auditor = &auditLogger{w: s.AuditOut}
 	}
 	sc := bufio.NewScanner(s.In)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -103,7 +129,7 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) rpcResponse {
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "csql-data-mcp", "version": "2.0.0"},
+				"serverInfo":      map[string]any{"name": "csql-data-mcp", "version": "3.0.0"},
 			},
 		}
 
@@ -121,8 +147,31 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) rpcResponse {
 		if err := json.Unmarshal(req.Params, &call); err != nil {
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid params: " + err.Error()}}
 		}
-		res, err := s.callTool(ctx, call.Name, call.Arguments)
+		if s.AuditOut != nil && s.auditor == nil {
+			s.auditor = &auditLogger{w: s.AuditOut}
+		}
+
+		pol := s.effectivePolicy()
+		t0 := time.Now()
+		res, err := s.callTool(ctx, pol, call.Name, call.Arguments)
 		if err != nil {
+			decision := "ERROR"
+			sev := "ERROR"
+			if strings.Contains(err.Error(), "policy blocked") || strings.Contains(err.Error(), "guardrail blocked") {
+				decision = "BLOCKED"
+				sev = "WARNING"
+			}
+			s.auditor.Log(AuditEvent{
+				Severity:       sev,
+				Timestamp:      time.Now().UTC(),
+				AgentID:        pol.AgentID,
+				UserIdentity:   pol.UserIdentity,
+				EnforcedTenant: pol.EnforcedTenantID,
+				Tool:           call.Name,
+				Decision:       decision,
+				Reason:         err.Error(),
+				LatencyMs:      time.Since(t0).Milliseconds(),
+			})
 			return rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
@@ -132,6 +181,24 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) rpcResponse {
 				},
 			}
 		}
+
+		// Inline DLP scrubbing before returning response tokens to the LLM!
+		var redacted int64
+		if pol.DLPScrubResponses {
+			res, redacted = ScrubPayload(res, pol.DLPSalt)
+		}
+		s.auditor.Log(AuditEvent{
+			Severity:       "INFO",
+			Timestamp:      time.Now().UTC(),
+			AgentID:        pol.AgentID,
+			UserIdentity:   pol.UserIdentity,
+			EnforcedTenant: pol.EnforcedTenantID,
+			Tool:           call.Name,
+			Decision:       "ALLOW",
+			RedactedFields: redacted,
+			LatencyMs:      time.Since(t0).Milliseconds(),
+		})
+
 		raw, _ := json.MarshalIndent(res, "", "  ")
 		return rpcResponse{
 			JSONRPC: "2.0",
@@ -179,7 +246,7 @@ func listTools() []toolSpec {
 		},
 		{
 			Name:        "impact_simulate",
-			Description: "Simulate PostgreSQL/Cloud SQL disk footprint, WAL MB/s rate, XID wraparound risk, PITR archive size & Immutable Backup Vault cost.",
+			Description: "Simulate PostgreSQL/Cloud SQL disk footprint, WAL MB/s rate, XID wraparound risk, PITR archive & Immutable Backup Vault cost.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"rows": map[string]any{"type": "integer"}, "avg_row_bytes": map[string]any{"type": "integer"}, "indexes": map[string]any{"type": "integer"}, "mode": map[string]any{"type": "string"}}},
 		},
 		{
@@ -192,10 +259,40 @@ func listTools() []toolSpec {
 			Description: "Run read-only row-by-row PK SHA-256 hash diffing between two databases to detect missing, extra, or drifted rows.",
 			InputSchema: map[string]any{"type": "object", "required": []string{"source", "target"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "target": map[string]any{"type": "string"}, "repair": map[string]any{"type": "boolean"}}},
 		},
+		{
+			Name:        "get_schema_context",
+			Description: "Progressively compile only the query-relevant tables + 1-hop FK neighbors strictly within an LLM token budget (prevents context overload).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "query"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}, "token_budget": map[string]any{"type": "integer"}}},
+		},
+		{
+			Name:        "sandbox_snapshot",
+			Description: "Take a named pre-action checkpoint of a sandbox database before agent edits or migrations.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "name"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "store_dir": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "sandbox_diff",
+			Description: "Return compact schema & row-level deltas between a saved sandbox snapshot and the live database (DLP-scrubbed).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "name"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "store_dir": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "sandbox_restore",
+			Description: "One-call rollback of a sandbox database back to a previously saved snapshot (requires --allow-writes).",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "name"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "store_dir": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "eval_migration",
+			Description: "Evaluate up.sql + down.sql for PostgreSQL lock hazards and byte-for-byte reversibility in a sandbox DB.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"source", "up_sql"}, "properties": map[string]any{"source": map[string]any{"type": "string"}, "up_sql": map[string]any{"type": "string"}, "down_sql": map[string]any{"type": "string"}}},
+		},
+		{
+			Name:        "gcp_doctor",
+			Description: "Audit Terraform (.tf/.tfstate) and Cloud Run YAML manifests for plaintext Cloud SQL secrets, CMEK IAM traps, and VPC misconfigs.",
+			InputSchema: map[string]any{"type": "object", "required": []string{"dir"}, "properties": map[string]any{"dir": map[string]any{"type": "string"}}},
+		},
 	}
 }
 
-func (s *Server) callTool(ctx context.Context, name string, args map[string]any) (any, error) {
+func (s *Server) callTool(ctx context.Context, pol Policy, name string, args map[string]any) (any, error) {
 	str := func(k string) string {
 		if v, ok := args[k].(string); ok {
 			return v
@@ -213,6 +310,18 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			return v
 		}
 		return false
+	}
+
+	// Confused-Deputy firewall: validate ALL source/target URIs & table references before execution!
+	for _, uriKey := range []string{"source", "target"} {
+		if err := pol.CheckSourceAllowed(str(uriKey)); err != nil {
+			return nil, err
+		}
+	}
+	for _, textKey := range []string{"query", "up_sql", "down_sql"} {
+		if err := pol.CheckTablesAllowed(str(textKey)); err != nil {
+			return nil, err
+		}
 	}
 
 	switch name {
@@ -291,7 +400,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 
 	case "verify_deep":
 		repair := bl("repair")
-		if repair && !s.AllowWrites {
+		if repair && !pol.AllowWrites {
 			return nil, fmt.Errorf("guardrail blocked: repair=true requires starting `csql-data mcp --allow-writes`")
 		}
 		sh, err := conn.Open(ctx, str("source"), "", 4)
@@ -314,6 +423,84 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			Tables: ds.Tables, ConvertOpts: convert.DefaultOptions(),
 			Repair: repair,
 		})
+
+	case "get_schema_context":
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		ds, err := catalog.Introspect(ctx, h.DB, h.Target.Engine, h.Target.Database)
+		if err != nil {
+			return nil, err
+		}
+		return BuildSchemaContext(ds, str("query"), num("token_budget", 1500), pol.DeniedTables), nil
+
+	case "sandbox_snapshot":
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		return sandbox.Snapshot(ctx, sandbox.SnapshotOptions{
+			DB:         h.DB,
+			Engine:     h.Target.Engine,
+			Database:   h.Target.Database,
+			SQLiteFile: h.Target.Raw,
+			StoreDir:   str("store_dir"),
+			Name:       str("name"),
+		})
+
+	case "sandbox_diff":
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		return sandbox.Diff(ctx, h.DB, h.Target.Engine, h.Target.Database, str("store_dir"), str("name"), 20)
+
+	case "sandbox_restore":
+		if !pol.AllowWrites {
+			return nil, fmt.Errorf("guardrail blocked: sandbox_restore mutates database state and requires `--allow-writes`")
+		}
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		return sandbox.Restore(ctx, h.DB, h.Target.Engine, str("store_dir"), str("name"), "")
+
+	case "eval_migration":
+		if !pol.AllowWrites {
+			return nil, fmt.Errorf("guardrail blocked: eval_migration executes DDL against target DB and requires `--allow-writes`")
+		}
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		return evalmig.Run(ctx, evalmig.Options{
+			DB:          h.DB,
+			Engine:      h.Target.Engine,
+			Database:    h.Target.Database,
+			UpSQL:       str("up_sql"),
+			DownSQL:     str("down_sql"),
+			FailOnLocks: true,
+		})
+
+	case "gcp_doctor":
+		return gcpops.RunDoctor(str("dir"))
+
+	case "fuzz_schema":
+		if !pol.AllowWrites {
+			return nil, fmt.Errorf("guardrail blocked: fuzz_schema inserts rows and requires `--allow-writes`")
+		}
+		h, err := conn.Open(ctx, str("source"), "", 4)
+		if err != nil {
+			return nil, err
+		}
+		defer h.Close()
+		return fuzzer.Run(ctx, fuzzer.Options{DB: h.DB, Engine: h.Target.Engine, Database: h.Target.Database, RowsPerTable: num("rows", 20)})
 
 	default:
 		return nil, fmt.Errorf("unknown MCP tool %q", name)

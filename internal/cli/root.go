@@ -75,8 +75,18 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "csql-data",
 		Short: "Enterprise Cloud SQL Data Engine: Load-Test Seeder, PII Subsetter, AI Vector & MySQL/MSSQL/Oracle -> PostgreSQL Migrator",
-		Long: `csql-data is a single-binary Go data engineering toolkit for Google Cloud SQL & self-managed databases (25 commands):
+		Long: `csql-data is a single-binary Go data engineering & agentic GCP toolkit for Google Cloud SQL & self-managed databases (35 commands):
 
+  • csql-data sandbox       Pre-action DB snapshots, token-efficient diffs & one-call rollbacks for AI agents
+  • csql-data eval-migration Evaluate up.sql + down.sql for PG lock hazards, SQL assertions & byte-for-byte reversibility
+  • csql-data fuzz          Deterministic adversarial boundary-value schema fuzzer (NULLs, UTF-8/CJK/RTL, leap days, INT edges)
+  • csql-data serve-a2a     Agent2Agent (A2A) async HTTP task server (/.well-known/agent.json, /a2a, SSE & Prometheus /metrics)
+  • csql-data preview       Sub-minute PR preview branching for Cloud SQL & CI (golden hydration + migrations + teardown)
+  • csql-data lakehouse     Direct Cloud SQL -> Hive-partitioned Parquet + Apache Iceberg v2 metadata & BigQuery BigLake DDL
+  • csql-data gcp-doctor    Audit Terraform (.tf/.tfstate) & Cloud Run YAML for plaintext secrets, CMEK IAM & VPC traps
+  • csql-data gcp-scaffold  Generate zero-password-in-state Terraform (IAM Auth, CMEK, PITR) & Cloud Run Job manifests
+  • csql-data dr-drill      Automated DR restore verification drill: SHA-256 tamper check, RTO/RPO SLA & SOC2 certificate
+  • csql-data embed         Incremental SHA-256 content-hashed Gemini / local-hash embedding pipeline -> pgvector / SQLite
   • csql-data preflight     DMS/PG pre-flight doctor (missing PKs, NUL bytes, zero dates, >30MB rows) + Fix-It SQL
   • csql-data convert       Convert MySQL/SQL Server/Oracle/SQLite schemas, views & routines -> PG / AlloyDB / Spanner PG
   • csql-data assess        Score migration readiness (0..100) with FK alignment, key edge cases & remediation items
@@ -99,7 +109,7 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
   • csql-data load          Sustained OLTP load generator (--profile steady|ramp|burst|soak|contention) w/ p99 latency
   • csql-data export        Streaming parallel export (csv/jsonl/sql/parquet + gzip) to local disk or gs:// GCS
   • csql-data import        High-speed parallel import (csv/jsonl/parquet + gzip) from local disk or gs:// GCS
-  • csql-data mcp           Start guardrailed MCP JSON-RPC 2.0 stdio server exposing 8 read-safe tools for AI agents
+  • csql-data mcp           Policy-governed, DLP-scrubbed MCP JSON-RPC 2.0 stdio server (14 tools) for AI agents
   • csql-data tools         Detect complementary OSS tools (pgloader, mydumper, gcloud) & emit tuned pgloader configs`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -119,6 +129,16 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	pf.BoolVar(&app.AgentMode, "agent", false, "Emit compact single-line JSON envelopes optimized for AI coding agents")
 
 	root.AddCommand(
+		newSandboxCmd(app),
+		newEvalMigrationCmd(app),
+		newFuzzCmd(app),
+		newServeA2ACmd(app),
+		newPreviewCmd(app),
+		newLakehouseCmd(app),
+		newGCPDoctorCmd(app),
+		newGCPScaffoldCmd(app),
+		newDRDrillCmd(app),
+		newEmbedCmd(app),
 		newPreflightCmd(app),
 		newConvertCmd(app),
 		newAssessCmd(app),

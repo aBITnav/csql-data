@@ -7,3 +7,5 @@ coverage.html
 .csql-data-ckpt.json
 *.ckpt.json
 .csql-data-*.json
+.csql-sandboxes/
+.csql-previews/

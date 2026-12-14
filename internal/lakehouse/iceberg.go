@@ -1,0 +1,392 @@
+package lakehouse
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aBITnav/csql-data/internal/catalog"
+	"github.com/aBITnav/csql-data/internal/conn"
+	"github.com/aBITnav/csql-data/internal/parquetio"
+	"github.com/aBITnav/csql-data/internal/storage"
+)
+
+// Options configures direct Cloud SQL -> right-sized Hive-partitioned Parquet + Apache Iceberg v2 + BigLake export.
+type Options struct {
+	SourceDB         *sql.DB
+	Engine           conn.Engine
+	Database         string
+	Store            storage.Store // local dir or gs://bucket/warehouse
+	Tables           []string      // optional table filter (empty = all tables)
+	PartitionCol     string        // optional Hive partition column (e.g. "created_date" or "region")
+	TargetFileRows   int           // rows per compacted Parquet file (default 500_000 -> ~64-128MB right-sized files)
+	BQProject        string        // BigQuery project for emitted BigLake DDL
+	BQDataset        string        // BigQuery dataset for emitted BigLake DDL
+	BQConnection     string        // BigLake GCS connection ID e.g. "us.biglake_conn"
+}
+
+// IcebergField follows Apache Iceberg v2 schema field specification.
+type IcebergField struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+	Type     string `json:"type"`
+}
+
+// DataFileEntry records one compacted Parquet data file inside an Iceberg snapshot manifest.
+type DataFileEntry struct {
+	FilePath    string            `json:"file_path"`
+	FileFormat  string            `json:"file_format"`
+	Partition   map[string]string `json:"partition,omitempty"`
+	RecordCount int64             `json:"record_count"`
+	FileSize    int64             `json:"file_size_in_bytes"`
+	SHA256      string            `json:"sha256"`
+}
+
+// IcebergMetadata is a spec-aligned Apache Iceberg v2 metadata document (`metadata/v1.metadata.json`).
+type IcebergMetadata struct {
+	FormatVersion      int               `json:"format-version"`
+	TableUUID          string            `json:"table-uuid"`
+	Location           string            `json:"location"`
+	LastUpdatedMs      int64             `json:"last-updated-ms"`
+	LastColumnID       int               `json:"last-column-id"`
+	CurrentSchemaID    int               `json:"current-schema-id"`
+	Schemas            []IcebergSchema   `json:"schemas"`
+	CurrentSnapshotID  int64             `json:"current-snapshot-id"`
+	Snapshots          []IcebergSnapshot `json:"snapshots"`
+	Properties         map[string]string `json:"properties"`
+}
+
+// IcebergSchema models an Iceberg v2 table schema.
+type IcebergSchema struct {
+	Type     string         `json:"type"`
+	SchemaID int            `json:"schema-id"`
+	Fields   []IcebergField `json:"fields"`
+}
+
+// IcebergSnapshot models one atomic Iceberg table snapshot.
+type IcebergSnapshot struct {
+	SnapshotID   int64             `json:"snapshot-id"`
+	TimestampMs  int64             `json:"timestamp-ms"`
+	ManifestList string            `json:"manifest-list"`
+	Summary      map[string]string `json:"summary"`
+}
+
+// TableExport summarizes one exported lakehouse table.
+type TableExport struct {
+	Table         string          `json:"table"`
+	Rows          int64           `json:"rows"`
+	DataFiles     []DataFileEntry `json:"dataFiles"`
+	MetadataPath  string          `json:"metadataPath"`
+	ManifestPath  string          `json:"manifestPath"`
+}
+
+// Report summarizes the complete Cloud SQL -> BigLake / Iceberg export + BigQuery DDL.
+type Report struct {
+	TablesExported int           `json:"tablesExported"`
+	TotalRows      int64         `json:"totalRows"`
+	TotalFiles     int           `json:"totalFiles"`
+	Tables         []TableExport `json:"tables"`
+	BigLakeDDL     string        `json:"bigLakeDdl"`
+	DDLPath        string        `json:"ddlPath"`
+}
+
+// Export streams source database tables directly into compacted, right-sized Apache Parquet files
+// with Apache Iceberg v2 metadata (`metadata/v1.metadata.json`) on GCS or local disk, plus BigQuery BigLake DDL.
+func Export(ctx context.Context, opts Options) (Report, error) {
+	if opts.TargetFileRows <= 0 {
+		opts.TargetFileRows = 500_000
+	}
+	if opts.BQProject == "" {
+		opts.BQProject = "my-gcp-project"
+	}
+	if opts.BQDataset == "" {
+		opts.BQDataset = "cloudsql_lakehouse"
+	}
+	if opts.BQConnection == "" {
+		opts.BQConnection = "us.biglake_gcs_conn"
+	}
+
+	ds, err := catalog.Introspect(ctx, opts.SourceDB, opts.Engine, opts.Database)
+	if err != nil {
+		return Report{}, fmt.Errorf("introspecting source for lakehouse export: %w", err)
+	}
+
+	filter := make(map[string]bool, len(opts.Tables))
+	for _, t := range opts.Tables {
+		filter[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+
+	rep := Report{}
+	var ddlBuf strings.Builder
+	ddlBuf.WriteString("-- =============================================================================\n")
+	ddlBuf.WriteString("-- BigQuery BigLake / Apache Iceberg External Table DDL (generated by csql-data lakehouse)\n")
+	ddlBuf.WriteString("-- =============================================================================\n")
+	fmt.Fprintf(&ddlBuf, "CREATE SCHEMA IF NOT EXISTS `%s.%s`;\n\n", opts.BQProject, opts.BQDataset)
+
+	now := time.Now().UTC()
+	snapID := now.UnixMilli()
+
+	for _, tbl := range ds.Tables {
+		if strings.HasPrefix(tbl.Name, "sqlite_") || strings.HasPrefix(tbl.Name, "_csql_") {
+			continue
+		}
+		if len(filter) > 0 && !filter[strings.ToLower(tbl.Name)] {
+			continue
+		}
+		te, err := exportOneTable(ctx, opts, tbl, snapID, now)
+		if err != nil {
+			return rep, fmt.Errorf("exporting lakehouse table %s: %w", tbl.Name, err)
+		}
+		rep.Tables = append(rep.Tables, te)
+		rep.TablesExported++
+		rep.TotalRows += te.Rows
+		rep.TotalFiles += len(te.DataFiles)
+
+		tableLoc := opts.Store.Location(tbl.Name + "/data/*.parquet")
+		if opts.PartitionCol != "" {
+			tableLoc = opts.Store.Location(tbl.Name + "/data/*/*.parquet")
+		}
+		fmt.Fprintf(&ddlBuf, "-- Iceberg metadata: %s\n", te.MetadataPath)
+		fmt.Fprintf(&ddlBuf, "CREATE OR REPLACE EXTERNAL TABLE `%s.%s.%s`\nWITH CONNECTION `%s.%s`\nOPTIONS (\n  format = 'PARQUET',\n  uris = ['%s']\n);\n\n",
+			opts.BQProject, opts.BQDataset, tbl.Name, opts.BQProject, opts.BQConnection, tableLoc)
+	}
+
+	rep.BigLakeDDL = ddlBuf.String()
+	if err := opts.Store.WriteBytes(ctx, "bigquery_biglake.sql", []byte(rep.BigLakeDDL)); err != nil {
+		return rep, err
+	}
+	rep.DDLPath = opts.Store.Location("bigquery_biglake.sql")
+	return rep, nil
+}
+
+func exportOneTable(ctx context.Context, opts Options, tbl catalog.Table, snapID int64, now time.Time) (TableExport, error) {
+	quotedCols := make([]string, len(tbl.Columns))
+	partIdx := -1
+	for i, c := range tbl.Columns {
+		quotedCols[i] = quoteLH(opts.Engine, c.Name)
+		if opts.PartitionCol != "" && strings.EqualFold(c.Name, opts.PartitionCol) {
+			partIdx = i
+		}
+	}
+	tblRef := quoteLH(opts.Engine, tbl.Name)
+	if tbl.Schema != "" && opts.Engine != conn.EngineMySQL && opts.Engine != conn.EngineSQLite {
+		tblRef = quoteLH(opts.Engine, tbl.Schema) + "." + tblRef
+	}
+
+	rows, err := opts.SourceDB.QueryContext(ctx, fmt.Sprintf("SELECT %s FROM %s", strings.Join(quotedCols, ", "), tblRef))
+	if err != nil {
+		return TableExport{}, err
+	}
+	defer rows.Close()
+
+	// Group rows by partition value (single "_all" bucket if unpartitioned) into right-sized Parquet chunks
+	buckets := make(map[string][][]any)
+	var bucketKeys []string
+	var totalRows int64
+
+	vals := make([]any, len(tbl.Columns))
+	ptrs := make([]any, len(tbl.Columns))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return TableExport{}, err
+		}
+		rowCopy := make([]any, len(tbl.Columns))
+		for i, v := range vals {
+			if b, ok := v.([]byte); ok {
+				rowCopy[i] = string(b)
+			} else {
+				rowCopy[i] = v
+			}
+		}
+		pkey := ""
+		if partIdx >= 0 {
+			pkey = sanitizePartVal(fmt.Sprintf("%v", rowCopy[partIdx]))
+		}
+		if _, exists := buckets[pkey]; !exists {
+			bucketKeys = append(bucketKeys, pkey)
+		}
+		buckets[pkey] = append(buckets[pkey], rowCopy)
+		totalRows++
+	}
+	if err := rows.Err(); err != nil {
+		return TableExport{}, err
+	}
+
+	te := TableExport{Table: tbl.Name, Rows: totalRows}
+	var totalBytes int64
+
+	for _, pval := range bucketKeys {
+		allRows := buckets[pval]
+		partIdxFile := 0
+		for start := 0; start < len(allRows); start += opts.TargetFileRows {
+			end := start + opts.TargetFileRows
+			if end > len(allRows) {
+				end = len(allRows)
+			}
+			chunk := allRows[start:end]
+
+			var relPath string
+			var partMap map[string]string
+			if opts.PartitionCol != "" && partIdx >= 0 {
+				relPath = fmt.Sprintf("%s/data/%s=%s/part-%05d.parquet", tbl.Name, opts.PartitionCol, pval, partIdxFile)
+				partMap = map[string]string{opts.PartitionCol: pval}
+			} else {
+				relPath = fmt.Sprintf("%s/data/part-%05d.parquet", tbl.Name, partIdxFile)
+			}
+			partIdxFile++
+
+			wc, err := opts.Store.OpenWriter(ctx, relPath)
+			if err != nil {
+				return te, err
+			}
+			cw := &countingHashWriter{w: wc, h: sha256.New()}
+			if err := parquetio.WriteTableToWriter(cw, tbl, chunk); err != nil {
+				_ = wc.Close()
+				return te, err
+			}
+			if err := wc.Close(); err != nil {
+				return te, err
+			}
+
+			totalBytes += cw.n
+			te.DataFiles = append(te.DataFiles, DataFileEntry{
+				FilePath:    opts.Store.Location(relPath),
+				FileFormat:  "PARQUET",
+				Partition:   partMap,
+				RecordCount: int64(len(chunk)),
+				FileSize:    cw.n,
+				SHA256:      hex.EncodeToString(cw.h.Sum(nil)[:16]),
+			})
+		}
+	}
+
+	// Write Iceberg v2 manifest + v1.metadata.json
+	manifestRel := fmt.Sprintf("%s/metadata/snap-%d-manifest.json", tbl.Name, snapID)
+	manifestRaw, _ := json.MarshalIndent(map[string]any{
+		"snapshot-id": snapID,
+		"entries":     te.DataFiles,
+	}, "", "  ")
+	if err := opts.Store.WriteBytes(ctx, manifestRel, append(manifestRaw, '\n')); err != nil {
+		return te, err
+	}
+	te.ManifestPath = opts.Store.Location(manifestRel)
+
+	fields := make([]IcebergField, len(tbl.Columns))
+	for i, c := range tbl.Columns {
+		fields[i] = IcebergField{
+			ID:       i + 1,
+			Name:     c.Name,
+			Required: !c.Nullable,
+			Type:     mapToIcebergType(c),
+		}
+	}
+	uuidSum := sha256.Sum256([]byte(opts.Database + "." + tbl.Name))
+	meta := IcebergMetadata{
+		FormatVersion:     2,
+		TableUUID:         hex.EncodeToString(uuidSum[:16]),
+		Location:          opts.Store.Location(tbl.Name),
+		LastUpdatedMs:     now.UnixMilli(),
+		LastColumnID:      len(fields),
+		CurrentSchemaID:   0,
+		Schemas:           []IcebergSchema{{Type: "struct", SchemaID: 0, Fields: fields}},
+		CurrentSnapshotID: snapID,
+		Snapshots: []IcebergSnapshot{{
+			SnapshotID:   snapID,
+			TimestampMs:  now.UnixMilli(),
+			ManifestList: te.ManifestPath,
+			Summary: map[string]string{
+				"operation":        "append",
+				"added-data-files": fmt.Sprintf("%d", len(te.DataFiles)),
+				"added-records":    fmt.Sprintf("%d", totalRows),
+				"total-file-size":  fmt.Sprintf("%d", totalBytes),
+			},
+		}},
+		Properties: map[string]string{
+			"write.format.default":      "parquet",
+			"created-by":                "csql-data-lakehouse/v3.0.0",
+			"write.parquet.compression": "zstd",
+		},
+	}
+	metaRel := fmt.Sprintf("%s/metadata/v1.metadata.json", tbl.Name)
+	metaRaw, _ := json.MarshalIndent(meta, "", "  ")
+	if err := opts.Store.WriteBytes(ctx, metaRel, append(metaRaw, '\n')); err != nil {
+		return te, err
+	}
+	te.MetadataPath = opts.Store.Location(metaRel)
+	return te, nil
+}
+
+type countingHashWriter struct {
+	w interface{ Write([]byte) (int, error) }
+	h interface{ Write([]byte) (int, error); Sum([]byte) []byte }
+	n int64
+}
+
+func (c *countingHashWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 {
+		c.n += int64(n)
+		_, _ = c.h.Write(p[:n])
+	}
+	return n, err
+}
+
+func mapToIcebergType(col catalog.Column) string {
+	low := strings.ToLower(col.RawType + " " + col.DataType)
+	switch {
+	case strings.Contains(low, "bigint"):
+		return "long"
+	case strings.Contains(low, "int"):
+		return "int"
+	case strings.Contains(low, "bool") || low == "bit":
+		return "boolean"
+	case strings.Contains(low, "double") || strings.Contains(low, "real") || strings.Contains(low, "float"):
+		return "double"
+	case strings.Contains(low, "dec") || strings.Contains(low, "num"):
+		return "decimal(38, 9)"
+	case strings.Contains(low, "time"):
+		return "timestamptz"
+	case low == "date":
+		return "date"
+	case strings.Contains(low, "blob") || strings.Contains(low, "bytea"):
+		return "binary"
+	default:
+		return "string"
+	}
+}
+
+func sanitizePartVal(s string) string {
+	if s == "" || s == "<nil>" {
+		return "__HIVE_DEFAULT_PARTITION__"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func quoteLH(engine conn.Engine, id string) string {
+	switch engine {
+	case conn.EngineMySQL:
+		return "`" + strings.ReplaceAll(id, "`", "``") + "`"
+	case conn.EngineSQLServer:
+		return "[" + strings.ReplaceAll(id, "]", "]]") + "]"
+	default:
+		return `"` + strings.ReplaceAll(id, `"`, `""`) + `"`
+	}
+}
