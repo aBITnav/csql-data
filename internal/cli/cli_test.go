@@ -77,4 +77,26 @@ GO
 	if _, err := os.Stat(filepath.Join(dataDir, "orders.csv.gz")); err != nil {
 		t.Fatalf("expected orders.csv.gz generated: %v", err)
 	}
+
+	// 5. Real live SQLite E2E via CLI: dummy -> pack -> unpack -> export -> tools
+	srcDB := "sqlite://" + filepath.Join(tmp, "cli_src.db")
+	tgtDB := "sqlite://" + filepath.Join(tmp, "cli_tgt.db")
+	bundleDir := filepath.Join(tmp, "cli_bundle")
+
+	out, _, err = run("dummy", "--preset", "fintech", "--rows", "150", "--target", srcDB, "--create-tables", "--agent")
+	if err != nil || !strings.Contains(out, `"rowsInserted":150`) {
+		t.Fatalf("csql-data dummy into live SQLite failed: out=%q err=%v", out, err)
+	}
+	out, _, err = run("pack", "--source", srcDB, "--out", bundleDir, "--shard-rows", "50", "--agent")
+	if err != nil || !strings.Contains(out, `"totalRows":150`) {
+		t.Fatalf("csql-data pack from live SQLite failed: out=%q err=%v", out, err)
+	}
+	out, _, err = run("unpack", "--from", bundleDir, "--target", tgtDB, "--checkpoint", filepath.Join(tmp, "u.ckpt"), "--agent")
+	if err != nil || !strings.Contains(out, `"rowsLoaded":150`) || !strings.Contains(out, `"checksumsValid":true`) {
+		t.Fatalf("csql-data unpack into live SQLite failed: out=%q err=%v", out, err)
+	}
+	out, _, err = run("tools", "--emit-pgloader", "--source", "mysql://u:p@h/db", "--target", "postgresql://u:p@h/db")
+	if err != nil || !strings.Contains(out, "LOAD DATABASE") {
+		t.Fatalf("csql-data tools --emit-pgloader failed: out=%q err=%v", out, err)
+	}
 }

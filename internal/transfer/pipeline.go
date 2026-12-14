@@ -33,7 +33,7 @@ func BuildBatchInsertSQL(engine conn.Engine, schemaName, tableName string, cols 
 		qCols[i] = quoteForEngine(engine, c)
 	}
 	target := quoteForEngine(engine, tableName)
-	if schemaName != "" && engine != conn.EngineMySQL {
+	if schemaName != "" && engine != conn.EngineMySQL && engine != conn.EngineSQLite {
 		target = quoteForEngine(engine, schemaName) + "." + target
 	}
 	fmt.Fprintf(&b, "INSERT INTO %s (%s) VALUES ", target, strings.Join(qCols, ", "))
@@ -154,15 +154,19 @@ type TransferReport struct {
 
 // Export streams tables from a live database into CSV, JSONL, or SQL files with throttling & checkpoints.
 func Export(ctx context.Context, opts ExportOptions) (TransferReport, error) {
-	if opts.BatchSize <= 0 {
-		opts.BatchSize = 2000
-	}
 	fw, err := NewFileBatchWriter(opts.OutDir, opts.Format, opts.Compress)
 	if err != nil {
 		return TransferReport{}, err
 	}
 	defer fw.Close()
+	return ExportToWriter(ctx, opts, fw)
+}
 
+// ExportToWriter streams tables from a live database into any datagen.BatchWriter (local files or GCS).
+func ExportToWriter(ctx context.Context, opts ExportOptions, writer datagen.BatchWriter) (TransferReport, error) {
+	if opts.BatchSize <= 0 {
+		opts.BatchSize = 2000
+	}
 	throttle := datagen.NewThrottle(opts.MaxTPS, opts.MaxRate)
 	start := time.Now()
 	rep := TransferReport{}
@@ -173,7 +177,7 @@ func Export(ctx context.Context, opts ExportOptions) (TransferReport, error) {
 			continue
 		}
 		rowsDone, hashHex, err := streamTable(ctx, opts.DB, opts.Engine, tbl, opts.Where, opts.BatchSize, throttle, func(batch [][]any) error {
-			return fw.WriteBatch(ctx, tbl, batch)
+			return writer.WriteBatch(ctx, tbl, batch)
 		})
 		if err != nil {
 			return rep, fmt.Errorf("exporting table %s: %w", tbl.Name, err)
@@ -396,7 +400,7 @@ func streamTable(ctx context.Context, db *sql.DB, engine conn.Engine, tbl catalo
 		colList[i] = quoteForEngine(engine, c.Name)
 	}
 	tblRef := quoteForEngine(engine, tbl.Name)
-	if tbl.Schema != "" && engine != conn.EngineMySQL {
+	if tbl.Schema != "" && engine != conn.EngineMySQL && engine != conn.EngineSQLite {
 		tblRef = quoteForEngine(engine, tbl.Schema) + "." + tblRef
 	}
 	q := fmt.Sprintf("SELECT %s FROM %s", strings.Join(colList, ", "), tblRef)

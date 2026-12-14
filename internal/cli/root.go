@@ -77,14 +77,18 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 		Short: "Enterprise Cloud SQL Data Engine: Load-Test Seeder, Export/Import & MySQL/SQL Server -> PostgreSQL Converter",
 		Long: `csql-data is a single-binary Go data engineering toolkit for Google Cloud SQL & self-managed databases:
 
-  • csql-data convert    Convert MySQL or SQL Server schemas & views to 2-phase PostgreSQL DDL + Assessment Report
-  • csql-data assess     Score MySQL / SQL Server -> PostgreSQL migration readiness (0..100) with exact remediation items
-  • csql-data migrate    Full 5-stage live MySQL / SQL Server -> PostgreSQL migration (DDL, throttled load, sequences, verify)
-  • csql-data verify     Verify post-migration row-count parity between source MySQL/SQL Server and target PostgreSQL
-  • csql-data seed       Generate realistic FK-ordered synthetic data to hit target --size (e.g. 10GB) & --tps / --rate
-  • csql-data load       Sustained OLTP throughput load generator (--tps, --duration, --read-ratio) with p50/p95/p99 latency
-  • csql-data export     Streaming parallel database export (csv/jsonl/sql + gzip) with rate limiting & checkpoints
-  • csql-data import     High-speed parallel import (csv/jsonl + gzip) with rate limiting & batch transactions`,
+  • csql-data convert    Convert MySQL / SQL Server / SQLite schemas & views to 2-phase PostgreSQL DDL + Assessment
+  • csql-data assess     Score MySQL / SQL Server -> PostgreSQL migration readiness (0..100) with remediation items
+  • csql-data migrate    Full 5-stage live MySQL / SQL Server -> PostgreSQL migration (DDL, throttled load, verify)
+  • csql-data pack       Export ANY engine into an engine-independent 1TB-ready sharded bundle (local or gs:// GCS)
+  • csql-data unpack     Load a portable bundle (local or gs:// GCS) into PostgreSQL or any engine w/ SHA-256 check
+  • csql-data verify     Verify post-migration row-count parity between source DB and target PostgreSQL
+  • csql-data dummy      Create realistic randomized multi-table dummy data (ecommerce/fintech/saas/iot or --columns)
+  • csql-data seed       Generate FK-ordered synthetic data to hit target --size (e.g. 10GB) & --tps / --rate
+  • csql-data load       Sustained OLTP throughput load generator (--tps, --duration, --read-ratio) with p99 latency
+  • csql-data export     Streaming parallel database export (csv/jsonl/sql + gzip) to local disk or gs:// GCS
+  • csql-data import     High-speed parallel import (csv/jsonl + gzip) from local disk or gs:// GCS
+  • csql-data tools      Detect complementary OSS tools (pgloader, mydumper, gcloud) & emit tuned pgloader configs`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRun: func(_ *cobra.Command, _ []string) {
@@ -106,11 +110,15 @@ func NewRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 		newConvertCmd(app),
 		newAssessCmd(app),
 		newMigrateCmd(app),
+		newPackCmd(app),
+		newUnpackCmd(app),
 		newVerifyCmd(app),
+		newDummyCmd(app),
 		newSeedCmd(app),
 		newLoadCmd(app),
 		newExportCmd(app),
 		newImportCmd(app),
+		newToolsCmd(app),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print csql-data version and build metadata",

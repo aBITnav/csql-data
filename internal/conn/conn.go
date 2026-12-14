@@ -16,6 +16,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
+	_ "modernc.org/sqlite"
 )
 
 // Engine identifies a supported relational database engine.
@@ -25,6 +26,7 @@ const (
 	EnginePostgres  Engine = "postgres"
 	EngineMySQL     Engine = "mysql"
 	EngineSQLServer Engine = "sqlserver"
+	EngineSQLite    Engine = "sqlite"
 )
 
 // ParseEngine normalizes user-supplied engine names.
@@ -36,8 +38,10 @@ func ParseEngine(raw string) (Engine, error) {
 		return EngineMySQL, nil
 	case "sqlserver", "mssql", "tsql", "sql-server":
 		return EngineSQLServer, nil
+	case "sqlite", "sqlite3":
+		return EngineSQLite, nil
 	default:
-		return "", fmt.Errorf("unsupported database engine %q (supported: postgres, mysql, sqlserver)", raw)
+		return "", fmt.Errorf("unsupported database engine %q (supported: postgres, mysql, sqlserver, sqlite)", raw)
 	}
 }
 
@@ -114,6 +118,17 @@ func ParseTarget(raw string, engineHint string) (Target, error) {
 		}
 		return t, nil
 
+	case "sqlite", "sqlite3":
+		dbPath := strings.TrimPrefix(s, u.Scheme+"://")
+		if dbPath == "" {
+			dbPath = ":memory:"
+		}
+		return Target{
+			Raw:      dbPath,
+			Engine:   EngineSQLite,
+			Database: dbPath,
+		}, nil
+
 	default:
 		if engineHint != "" {
 			eng, err := ParseEngine(engineHint)
@@ -122,7 +137,7 @@ func ParseTarget(raw string, engineHint string) (Target, error) {
 			}
 			return Target{Raw: s, Engine: eng}, nil
 		}
-		return Target{}, fmt.Errorf("unsupported URI scheme %q (use postgres://, mysql://, sqlserver://, or cloudsql://)", u.Scheme)
+		return Target{}, fmt.Errorf("unsupported URI scheme %q (use postgres://, mysql://, sqlserver://, sqlite://, or cloudsql://)", u.Scheme)
 	}
 }
 
@@ -314,6 +329,12 @@ func Open(ctx context.Context, rawURI, engineHint string, maxConns int) (*Handle
 			db, err = sql.Open("mysql", dsn)
 		case EngineSQLServer:
 			db, err = sql.Open("sqlserver", t.Raw)
+		case EngineSQLite:
+			db, err = sql.Open("sqlite", t.Raw)
+			if err == nil {
+				maxConns = 1 // SQLite single-writer lock safety
+				_, _ = db.ExecContext(ctx, "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+			}
 		}
 	}
 

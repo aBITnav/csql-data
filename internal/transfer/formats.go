@@ -238,20 +238,198 @@ func (w *FileBatchWriter) getOrCreateSink(tbl catalog.Table) (*tableSink, error)
 	return sink, nil
 }
 
+// StoreBatchWriter streams CSV/JSONL/SQL batches directly into ANY storage.Store (local OR Google Cloud Storage `gs://`).
+type StoreBatchWriter struct {
+	ctx      context.Context
+	store    interface {
+		OpenWriter(ctx context.Context, relPath string) (io.WriteCloser, error)
+	}
+	Format   Format
+	Compress bool
+
+	mu    sync.Mutex
+	sinks map[string]*storeSink
+}
+
+type storeSink struct {
+	wc      io.WriteCloser
+	gz      *gzip.Writer
+	buf     *bufio.Writer
+	csvW    *csv.Writer
+	cols    []string
+	table   string
+	headers bool
+}
+
+// NewStoreBatchWriter creates a BatchWriter backed by a local or GCS storage.Store.
+func NewStoreBatchWriter(ctx context.Context, store interface {
+	OpenWriter(ctx context.Context, relPath string) (io.WriteCloser, error)
+}, format Format, compress bool) (*StoreBatchWriter, error) {
+	return &StoreBatchWriter{
+		ctx:      ctx,
+		store:    store,
+		Format:   format,
+		Compress: compress,
+		sinks:    make(map[string]*storeSink),
+	}, nil
+}
+
+func (w *StoreBatchWriter) WriteBatch(_ context.Context, tbl catalog.Table, rows [][]any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	key := strings.ToLower(tbl.Name)
+	sink, ok := w.sinks[key]
+	if !ok {
+		ext := string(w.Format)
+		if w.Compress {
+			ext += ".gz"
+		}
+		wc, err := w.store.OpenWriter(w.ctx, fmt.Sprintf("%s.%s", tbl.Name, ext))
+		if err != nil {
+			return err
+		}
+		var out io.Writer = wc
+		var gz *gzip.Writer
+		if w.Compress {
+			gz = gzip.NewWriter(wc)
+			out = gz
+		}
+		bw := bufio.NewWriterSize(out, 128*1024)
+		cols := make([]string, len(tbl.Columns))
+		for i, c := range tbl.Columns {
+			cols[i] = c.Name
+		}
+		sink = &storeSink{wc: wc, gz: gz, buf: bw, cols: cols, table: tbl.Name}
+		if w.Format == FormatCSV {
+			sink.csvW = csv.NewWriter(bw)
+		}
+		w.sinks[key] = sink
+	}
+
+	switch w.Format {
+	case FormatCSV:
+		if !sink.headers {
+			if err := sink.csvW.Write(sink.cols); err != nil {
+				return err
+			}
+			sink.headers = true
+		}
+		rec := make([]string, len(sink.cols))
+		for _, r := range rows {
+			for i := range sink.cols {
+				if i < len(r) {
+					rec[i] = FormatValue(r[i])
+				} else {
+					rec[i] = ""
+				}
+			}
+			if err := sink.csvW.Write(rec); err != nil {
+				return err
+			}
+		}
+		sink.csvW.Flush()
+		return sink.csvW.Error()
+
+	case FormatJSONL:
+		obj := make(map[string]any, len(sink.cols))
+		for _, r := range rows {
+			for i, col := range sink.cols {
+				if i < len(r) {
+					obj[col] = normalizeJSONValue(r[i])
+				} else {
+					obj[col] = nil
+				}
+			}
+			b, err := json.Marshal(obj)
+			if err != nil {
+				return err
+			}
+			if _, err := sink.buf.Write(append(b, '\n')); err != nil {
+				return err
+			}
+		}
+		return sink.buf.Flush()
+
+	default:
+		if len(rows) == 0 {
+			return nil
+		}
+		qCols := make([]string, len(sink.cols))
+		for i, c := range sink.cols {
+			qCols[i] = convert.QuotePGIdent(c)
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "INSERT INTO %s (%s) VALUES\n", convert.QuotePGIdent(sink.table), strings.Join(qCols, ", "))
+		for ri, r := range rows {
+			b.WriteString("  (")
+			for ci := range sink.cols {
+				if ci > 0 {
+					b.WriteString(", ")
+				}
+				var v any
+				if ci < len(r) {
+					v = r[ci]
+				}
+				b.WriteString(SQLLiteral(v))
+			}
+			if ri < len(rows)-1 {
+				b.WriteString("),\n")
+			} else {
+				b.WriteString(");\n")
+			}
+		}
+		if _, err := sink.buf.WriteString(b.String()); err != nil {
+			return err
+		}
+		return sink.buf.Flush()
+	}
+}
+
+func (w *StoreBatchWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var firstErr error
+	for _, s := range w.sinks {
+		if s.csvW != nil {
+			s.csvW.Flush()
+		}
+		if s.buf != nil {
+			_ = s.buf.Flush()
+		}
+		if s.gz != nil {
+			if err := s.gz.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if s.wc != nil {
+			if err := s.wc.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	w.sinks = make(map[string]*storeSink)
+	return firstErr
+}
+
 // ReadRowsFromFile streams rows from a CSV or JSONL file (auto-detecting `.gz`) in chunks of batchSize.
 func ReadRowsFromFile(path string, format Format, batchSize int, onBatch func(cols []string, rows [][]any) error) (int64, error) {
-	if batchSize <= 0 {
-		batchSize = 1000
-	}
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
+	return ReadRowsFromReader(f, strings.HasSuffix(strings.ToLower(path), ".gz"), format, batchSize, onBatch)
+}
 
-	var r io.Reader = f
-	if strings.HasSuffix(strings.ToLower(path), ".gz") {
-		gz, err := gzip.NewReader(f)
+// ReadRowsFromReader streams rows from any io.Reader (local file or GCS object stream).
+func ReadRowsFromReader(src io.Reader, isGzip bool, format Format, batchSize int, onBatch func(cols []string, rows [][]any) error) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 1000
+	}
+	r := src
+	if isGzip {
+		gz, err := gzip.NewReader(src)
 		if err != nil {
 			return 0, err
 		}
