@@ -1,0 +1,80 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCLIEndToEndConvertAssessAndSeed(t *testing.T) {
+	run := func(args ...string) (string, string, error) {
+		var out, errBuf bytes.Buffer
+		root := NewRootCmd(strings.NewReader(""), &out, &errBuf)
+		root.SetArgs(args)
+		err := root.ExecuteContext(context.Background())
+		return out.String(), errBuf.String(), err
+	}
+
+	tmp := t.TempDir()
+
+	// 1. Offline MySQL -> PostgreSQL convert + artifacts
+	mysqlFile := filepath.Join(tmp, "mysql_schema.sql")
+	_ = os.WriteFile(mysqlFile, []byte(`
+CREATE TABLE `+"`users`"+` (
+  `+"`id`"+` int unsigned NOT NULL AUTO_INCREMENT,
+  `+"`email`"+` varchar(255) NOT NULL,
+  `+"`active`"+` tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (`+"`id`"+`)
+) ENGINE=InnoDB;
+CREATE TABLE `+"`orders`"+` (
+  `+"`id`"+` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `+"`user_id`"+` int unsigned NOT NULL,
+  `+"`total`"+` decimal(12,2) NOT NULL,
+  PRIMARY KEY (`+"`id`"+`),
+  CONSTRAINT `+"`fk_orders_user`"+` FOREIGN KEY (`+"`user_id`"+`) REFERENCES `+"`users`"+` (`+"`id`"+`)
+) ENGINE=InnoDB;
+`), 0o644)
+
+	pgOutDir := filepath.Join(tmp, "pg_mysql_out")
+	out, _, err := run("convert", "--source-engine", "mysql", "--from-file", mysqlFile, "--out-dir", pgOutDir, "--agent")
+	if err != nil || !strings.Contains(out, `"ok":true`) || !strings.Contains(out, "01_pre_data.sql") {
+		t.Fatalf("convert(mysql) failed: out=%q err=%v", out, err)
+	}
+
+	// 2. Offline SQL Server -> PostgreSQL assess
+	mssqlFile := filepath.Join(tmp, "mssql_schema.sql")
+	_ = os.WriteFile(mssqlFile, []byte(`
+CREATE TABLE [dbo].[Invoices] (
+    [InvoiceId] [int] IDENTITY(1,1) NOT NULL,
+    [ExternalId] [uniqueidentifier] NOT NULL DEFAULT (NEWID()),
+    [Amount] [money] NOT NULL DEFAULT ((0)),
+    [Notes] [nvarchar](max) NULL,
+    CONSTRAINT [PK_Invoices] PRIMARY KEY CLUSTERED ([InvoiceId])
+) ON [PRIMARY]
+GO
+`), 0o644)
+
+	out, _, err = run("assess", "--source-engine", "sqlserver", "--from-file", mssqlFile)
+	if err != nil || !strings.Contains(out, "Readiness Score:") || !strings.Contains(out, "NUMERIC(19,4)") {
+		t.Fatalf("assess(sqlserver) failed: out=%q err=%v", out, err)
+	}
+
+	// 3. Seed --dry-run target size planning (100MB)
+	out, _, err = run("seed", "--schema-file", mysqlFile, "--engine", "mysql", "--size", "100MB", "--dry-run", "--agent")
+	if err != nil || !strings.Contains(out, `"dryRun":true`) || !strings.Contains(out, `"totalRows":`) {
+		t.Fatalf("seed --dry-run failed: out=%q err=%v", out, err)
+	}
+
+	// 4. Offline synthetic dataset generation (CSV + gzip)
+	dataDir := filepath.Join(tmp, "dataset")
+	out, _, err = run("seed", "--schema-file", mysqlFile, "--engine", "mysql", "--rows", "200", "--to-dir", dataDir, "--format", "csv", "--compress", "--agent")
+	if err != nil || !strings.Contains(out, `"rowsInserted":200`) {
+		t.Fatalf("seed --to-dir failed: out=%q err=%v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "orders.csv.gz")); err != nil {
+		t.Fatalf("expected orders.csv.gz generated: %v", err)
+	}
+}

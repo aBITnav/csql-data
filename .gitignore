@@ -1,0 +1,7 @@
+bin/
+dist/
+*.exe
+*.out
+coverage.html
+.DS_Store
+.csql-data-ckpt.json
