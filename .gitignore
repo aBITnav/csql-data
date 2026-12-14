@@ -9,3 +9,6 @@ coverage.html
 .csql-data-*.json
 .csql-sandboxes/
 .csql-previews/
+__pycache__/
+*.pyc
+.pytest_cache/

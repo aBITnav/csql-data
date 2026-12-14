@@ -117,6 +117,48 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 
 ## Quick Start Examples
 
+### Option A — Import Directly into Google ADK (Go & Python) — Zero CLI Subprocesses!
+
+**Go (`google.golang.org/adk` `tool.Toolset` + in-process SDK):**
+```go
+import (
+    csqladk "github.com/aBITnav/csql-data/pkg/adk"
+    "github.com/aBITnav/csql-data/pkg/csqldata"
+    "google.golang.org/adk/model/gemini"
+)
+
+client := csqldata.New(csqldata.Config{
+    Policy: csqldata.Policy{
+        AllowedSources:    []string{"cloudsql://my-proj:us-central1:staging/app"},
+        DeniedTables:      []string{"payroll"},
+        DLPScrubResponses: true,
+        AllowWrites:       true, // gated by ADK HITL RequireConfirmation!
+    },
+})
+// Call directly in-process in Go:
+pf, _ := client.Preflight(ctx, csqldata.PreflightArgs{Source: "cloudsql://..."})
+
+// Or attach all 18 strongly-typed tools directly to a Google ADK LlmAgent:
+ts, _ := csqladk.NewToolset(csqladk.Config{Client: client, RequireConfirmationForWrites: true})
+dbaAgent, _ := csqladk.NewDBAAgent(csqladk.AgentConfig{Model: geminiModel, Toolset: ts})
+```
+
+**Python (`google-adk` `BaseToolset` & `LlmAgent`):**
+```python
+from csql_data_adk import CsqlDataToolset, create_cloudsql_agent
+
+toolset = CsqlDataToolset(
+    allowed_sources=["cloudsql://my-proj:us-central1:staging/app"],
+    denied_tables=["payroll"],
+    dlp_scrub=True,
+    allow_writes=False,
+)
+agent = create_cloudsql_agent(model="gemini-2.5-flash", toolset=toolset)
+```
+See runnable examples in [`examples/adk-go/main.go`](examples/adk-go/main.go) and [`examples/adk-python/agent.py`](examples/adk-python/agent.py).
+
+### Option B — Single-Binary CLI (`csql-data`)
+
 ```bash
 # Install from source (Go 1.25+)
 go install github.com/aBITnav/csql-data/cmd/csql-data@latest
