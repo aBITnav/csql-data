@@ -231,3 +231,64 @@ func coerceForParquet(col catalog.Column, v any) any {
 		return transfer.FormatValue(v)
 	}
 }
+
+// WriteTableToWriter writes a slice of rows matching `tbl` as a spec-compliant Apache Parquet file to `w`.
+func WriteTableToWriter(w io.Writer, tbl catalog.Table, rows [][]any) error {
+	schema := BuildParquetSchema(tbl)
+	gw := parquet.NewGenericWriter[map[string]any](w, schema)
+	records := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		rec := make(map[string]any, len(tbl.Columns))
+		for i, col := range tbl.Columns {
+			if i < len(r) {
+				rec[col.Name] = coerceForParquet(col, r[i])
+			}
+		}
+		records = append(records, rec)
+	}
+	if len(records) > 0 {
+		if _, err := gw.Write(records); err != nil {
+			_ = gw.Close()
+			return err
+		}
+	}
+	return gw.Close()
+}
+
+// ReadAll reads all rows and column names from an Apache Parquet ReaderAt.
+func ReadAll(r io.ReaderAt, size int64) ([]string, [][]any, error) {
+	pf, err := parquet.OpenFile(r, size)
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := pf.Schema().Fields()
+	cols := make([]string, len(fields))
+	for i, f := range fields {
+		cols[i] = f.Name()
+	}
+	gr := parquet.NewGenericReader[map[string]any](pf, pf.Schema())
+	defer gr.Close()
+
+	var allRows [][]any
+	buf := make([]map[string]any, 256)
+	for {
+		for i := range buf {
+			buf[i] = make(map[string]any, len(cols))
+		}
+		n, rErr := gr.Read(buf)
+		for i := 0; i < n; i++ {
+			row := make([]any, len(cols))
+			for ci, c := range cols {
+				row[ci] = buf[i][c]
+			}
+			allRows = append(allRows, row)
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			return cols, allRows, rErr
+		}
+	}
+	return cols, allRows, nil
+}

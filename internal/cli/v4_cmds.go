@@ -525,23 +525,54 @@ func newImpactSimCmd(app *App) *cobra.Command {
 }
 
 func newMCPCmd(app *App) *cobra.Command {
-	var allowWrites bool
+	var (
+		allowWrites bool
+		policyPath  string
+		auditLog    string
+	)
 	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "Start a guardrailed Model Context Protocol (MCP) JSON-RPC 2.0 stdio server for AI coding agents",
+		Short: "Start a policy-governed, DLP-scrubbed Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (14 tools) for AI agents",
 		Example: `  csql-data mcp
-  csql-data mcp --allow-writes`,
+  csql-data mcp --policy ./mcp-policy.json --audit-log ./mcp-audit.jsonl`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
+
+			pol := mcp.DefaultPolicy()
+			if policyPath != "" {
+				var err error
+				pol, err = mcp.LoadPolicy(policyPath)
+				if err != nil {
+					return err
+				}
+			}
+			if allowWrites {
+				pol.AllowWrites = true
+			}
+
+			var auditFile *os.File
+			if auditLog != "" {
+				var err error
+				auditFile, err = os.OpenFile(auditLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+				if err != nil {
+					return err
+				}
+				defer auditFile.Close()
+			}
+
 			srv := &mcp.Server{
-				AllowWrites: allowWrites,
+				AllowWrites: pol.AllowWrites,
+				Policy:      pol,
+				AuditOut:    auditFile,
 				In:          app.Stdin,
 				Out:         app.Stdout,
 			}
 			return srv.Serve(ctx)
 		},
 	}
-	cmd.Flags().BoolVar(&allowWrites, "allow-writes", false, "Allow write-capable tools such as verify_deep --repair (default read-safe)")
+	cmd.Flags().BoolVar(&allowWrites, "allow-writes", false, "Allow write-capable tools such as verify_deep --repair or sandbox_restore (default read-safe)")
+	cmd.Flags().StringVar(&policyPath, "policy", "", "Path to MCP Policy JSON (allowedSources, deniedTables, enforcedTenantId, dlpScrubResponses)")
+	cmd.Flags().StringVar(&auditLog, "audit-log", "", "Path to append Cloud Logging JSON audit events for every MCP tool call")
 	return cmd
 }

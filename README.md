@@ -1,6 +1,6 @@
-# csql-data — Enterprise Multi-TB Cloud SQL Data Engine, Post-Neosync PII/Upscale Suite, AI Vector Bench & MySQL/SQL Server/Oracle → PostgreSQL Migration Platform
+# csql-data — Enterprise Multi-TB Cloud SQL Data Engine, Agentic Sandbox/MCP/A2A Runtime, PR Branching, BigLake Iceberg & MySQL/SQL Server/Oracle → PostgreSQL Migration Platform
 
-**Single-binary Go platform (`v2.0.0`, 25 commands) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), native PostgreSQL `COPY FROM STDIN`, Google Cloud Storage resumable streaming (`gs://`), Apache Parquet I/O, a guardrailed MCP server for AI agents, and drivers/parsers for PostgreSQL, MySQL, SQL Server, Oracle, and pure-Go SQLite — scaling seamlessly from 10 MB local CI fixtures to Multi-TB production migrations.**
+**Single-binary Go platform (`v3.0.0`, 35 commands) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN), native PostgreSQL `COPY FROM STDIN`, Google Cloud Storage resumable streaming (`gs://`), Apache Parquet & Apache Iceberg v2 / BigLake output, a Confused-Deputy-protected & DLP-scrubbed MCP server (14 tools) + async A2A task server, and drivers/parsers for PostgreSQL, MySQL, SQL Server, Oracle, and pure-Go SQLite — scaling seamlessly from 10 MB local AI agent sandboxes to Multi-TB Cloud SQL production migrations.**
 
 > 🎬 **Watch the Narrated Explainer Video (720p MP4):** [`docs/csql-data-explainer.mp4`](docs/csql-data-explainer.mp4) · **Interactive Docs & Use-Case Portal:** [`docs/index.html`](docs/index.html)
 
@@ -35,7 +35,30 @@ Whether you are seeding a **50 MB local SQLite CI fixture**, anonymizing a **50 
 
 ---
 
-## Complete Command Reference (25 Commands)
+## Complete Command Reference (35 Commands)
+
+### Bundle 4 (v3.0.0) — Agentic Safety, Sandbox Rollback, DLP MCP Firewall, Eval & Async A2A
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data sandbox`** | `snapshot \| diff \| restore \| list` — Pre-action DB checkpoints (atomic SQLite file swap + transactional cross-engine replay) and compact token-efficient schema/row deltas for AI coding agents. |
+| **`csql-data mcp`** | Policy-governed, **Confused-Deputy-protected** MCP JSON-RPC 2.0 stdio server (**14 tools**) with `--policy` (`allowedSources`, `deniedTables`, `enforcedTenantId`), **inline DLP PII/JSONB response scrubbing**, progressive token-budgeted `get_schema_context`, and Cloud Logging `--audit-log`. |
+| **`csql-data eval-migration`** | 5-stage migration safety harness: baseline hash → PostgreSQL `AccessExclusiveLock` hazard lint → `up.sql` + SQL assertions → `down.sql` → deep byte-for-byte reversibility verification. |
+| **`csql-data fuzz`** | Deterministic schema-aware adversarial boundary-value fuzzer (`NULL`s, empty strings, UTF-8 emojis/CJK/RTL, SQL metacharacters, leap days, `INT32/64` limits) preserving FKs & reporting `CHECK`/`UNIQUE` rejections. |
+| **`csql-data serve-a2a`** | Google **Agent2Agent (A2A)** async HTTP server (`/.well-known/agent.json`, JSON-RPC `/a2a` `tasks/send|get|cancel`, SSE `/a2a/tasks/{id}/events`, Prometheus `/metrics`, `/healthz`). |
+
+### Bundle 5 (v3.0.0) — GCP Platform DevEx: PR Preview Branching, BigLake Iceberg & IaC Doctor
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data preview`** | `up \| down \| list \| emit-ci` — Sub-minute ephemeral PR preview branching on shared Cloud SQL (isolated per-PR schemas at ~$0 idle cost) or local SQLite hydrated from anonymized golden `gs://` bundles + GitHub Actions / Cloud Build YAML generator. |
+| **`csql-data lakehouse`** | Direct Cloud SQL → right-sized Hive-partitioned **Apache Parquet + Apache Iceberg v2 metadata** (`v1.metadata.json` + manifests) on `gs://` + ready-to-run **BigQuery BigLake External Table DDL** (eliminates Datastream small-file explosion). |
+| **`csql-data gcp-doctor`** | Static audit of Terraform (`.tf`/`.tfstate`) & Cloud Run YAML catching plaintext `google_sql_user` passwords, missing CMEK KMS service-agent bindings, unpinned `@latest` secrets, `0.0.0.0/0`, missing IAM Auth/PITR/TLS, and VPC egress traps (0–100 Posture Score). |
+| **`csql-data gcp-scaffold`** | Generates **zero-password-in-state Terraform** (Private IP, `ENCRYPTED_ONLY`, IAM Auth, CMEK + KMS binding, PITR + 30d backups, deletion protection) + Direct VPC Egress **Cloud Run Job YAML** (passes `gcp-doctor` at 100/100). |
+
+### Bundle 6 (v3.0.0) — Data Protection DR Drills & Incremental Vertex/Gemini Embeddings
+| Command | Purpose |
+| :--- | :--- |
+| **`csql-data dr-drill`** | Automated Disaster Recovery & immutable backup restore drill: SHA-256 bit-rot/tamper check on every shard, timed isolated restore measuring **Actual RTO & RPO vs SLA**, smoke queries, auto-teardown, and **SOC2/ISO-27001 compliance certificate** (`JSON` + `Markdown`). |
+| **`csql-data embed`** | Incremental **SHA-256 content-hashed embedding pipeline** (`gemini` with automatic 429 exponential backoff or `local-hash` for offline CI) into `pgvector`/SQLite — skips unchanged rows to cut embedding API spend by 90%+. |
 
 ### Bundle 1 (v2.0.0) — Zero-Failure Migration, Roles, Cutover & App Code Scanner
 | Command | Purpose |

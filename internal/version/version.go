@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	Version = "2.0.0"
+	Version = "3.0.0"
 	Commit  = "dev"
 	Date    = "unknown"
 )
